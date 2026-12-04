@@ -1,0 +1,1001 @@
+/* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
+'use strict';
+
+const APP_VERSION = '1.0.0';
+const REKEN = [51.8297, 7.0497];
+const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
+const ARTEN = ['Führung', 'Organisation / Kommunikation', 'Rückmeldung / Notiz', 'Maßnahme'];
+const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
+const KARTEN_TEXTE = ['EL', 'BR', 'Hydrant', 'Wasserentnahme', 'Gefahr', 'Absperrung', 'Sammelplatz', 'Patientenablage', 'Atemschutz'];
+
+// ---------- Hilfen ----------
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (t) => String(t === undefined || t === null ? '' : t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const z2 = (n) => String(n).padStart(2, '0');
+const uhr = (ms) => { const d = new Date(ms); return `${z2(d.getHours())}:${z2(d.getMinutes())}`; };
+const datum = (ms) => { const d = new Date(ms); return `${z2(d.getDate())}.${z2(d.getMonth() + 1)}.${d.getFullYear()}`; };
+const neueId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+/** Telefonnummern anklickbar machen (Text wird vorher maskiert) */
+function mitTelefon(t) {
+    return esc(t).replace(/(\+?\d[\d \/\-]{4,}\d)/g, (m) => {
+        const nr = m.replace(/[^\d+]/g, '');
+        return nr.length >= 6 ? `<a href="tel:${nr}">${m}</a>` : m;
+    });
+}
+
+/** "Löschwasserversorgung: A | Löschwasserversorgung: B" -> ["A", "B"] */
+function teile(text, praefix) {
+    if (!text) return [];
+    return String(text).split(' | ').map((t) => (praefix ? t.replace(praefix, '') : t).trim()).filter((t) => t);
+}
+
+function aaoListe(aao) {
+    if (!aao || /^Keine AAO vorhanden/i.test(aao)) return [];
+    return aao.split(',').map((x) => x.trim()).filter((x) => x);
+}
+
+function toast(text) {
+    const t = $('#toast');
+    t.textContent = text;
+    t.classList.add('sichtbar');
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => t.classList.remove('sichtbar'), 2600);
+}
+
+const istApp = () => window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+
+function schluesselBytes(b64u) {
+    const s = b64u.trim().replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(s + '='.repeat((4 - (s.length % 4)) % 4));
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+// ---------- Zustand ----------
+let einsaetze = [];
+let aktuell = null; // aktueller Einsatz
+let karte = null;   // Leaflet-Karte
+const speicherTimer = {};
+
+async function ladeListe() {
+    einsaetze = (await DB.alle()).sort((a, b) => b.angelegt - a.angelegt);
+    zeigeListe();
+}
+
+function zeigeListe() {
+    const el = $('#liste');
+    if (einsaetze.length === 0) {
+        el.innerHTML = '<div class="leer">Noch keine Einsätze.<br>Neue Einsätze kommen automatisch vom ioBroker.</div>';
+        return;
+    }
+    const aktivId = aktuell && aktuell.id;
+    el.innerHTML = einsaetze.map((e) => {
+        const a = e.alarm || {};
+        const frisch = Date.now() - e.angelegt < 2 * 60 * 60 * 1000 && !e.abgeschlossen;
+        return `<a class="eintrag${e.id === aktivId ? ' aktiv' : ''}" href="#/e/${encodeURIComponent(e.id)}/uebersicht">
+            <div class="sw">${esc(a.sw || 'Ohne Stichwort')}
+                ${e.test ? '<span class="marke test">Test</span>' : ''}
+                ${e.abgeschlossen ? '<span class="marke ab">Abgeschlossen</span>' : (frisch ? '<span class="marke neu">Aktuell</span>' : '')}</div>
+            <div class="zeit">${datum(e.angelegt)} · ${uhr(e.angelegt)} Uhr${e.quelle === 'manuell' ? ' · von Hand' : ''}</div>
+            <div class="ort">${esc(a.so || a.obj || a.adr || '')}</div>
+        </a>`;
+    }).join('');
+}
+
+// ---------- Speichern (immer frischen Stand lesen, nur das geänderte Feld schreiben) ----------
+function aendere(fn, sofort) {
+    if (!aktuell) return Promise.resolve();
+    const id = aktuell.id;
+    const los = async () => {
+        const neu = await DB.aendere(id, fn);
+        if (neu && aktuell && aktuell.id === id) {
+            aktuell = neu;
+            const i = einsaetze.findIndex((x) => x.id === id);
+            if (i >= 0) einsaetze[i] = neu;
+        }
+        return neu;
+    };
+    if (sofort) return los();
+    // gleiche Änderung kurz sammeln (Tippen)
+    const key = fn.key || 'x';
+    clearTimeout(speicherTimer[key]);
+    return new Promise((res) => { speicherTimer[key] = setTimeout(() => res(los()), 400); });
+}
+
+// ---------- Navigation ----------
+async function route() {
+    const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
+    const teileH = h.split('/');
+    if (karte) { karte.remove(); karte = null; }
+    if (teileH[0] === 'e' && teileH[1]) {
+        const e = await DB.hole(teileH[1]);
+        if (!e) { location.hash = '#/'; return; }
+        aktuell = e;
+        document.body.classList.add('detail');
+        zeigeEinsatz(e, teileH[2] || 'uebersicht');
+    } else if (teileH[0] === 'einrichtung') {
+        aktuell = null;
+        document.body.classList.add('detail');
+        await zeigeEinrichtung();
+    } else if (teileH[0] === 'neu') {
+        aktuell = null;
+        document.body.classList.add('detail');
+        zeigeNeu();
+    } else {
+        aktuell = null;
+        document.body.classList.remove('detail');
+        $('#haupt').innerHTML = einsaetze.length
+            ? '<div class="leerseite"><div><h2>Einsatz auswählen</h2><p>Links einen Einsatz antippen.</p></div></div>'
+            : `<div class="leerseite"><div><h2>Willkommen</h2><p>Noch keine Einsätze vorhanden.</p>
+               <p><a class="knopf" href="#/einrichtung">Einrichtung öffnen</a></p></div></div>`;
+    }
+    zeigeListe();
+}
+
+function kopf(e, tab) {
+    const a = e.alarm || {};
+    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['mehr', 'Export']];
+    return `<div class="kopf">
+        <div class="zeile">
+            <a class="knopf zweit klein zurueck" href="#/">‹ Liste</a>
+            <div class="titel">
+                <h1>${esc(a.sw || 'Ohne Stichwort')} ${e.test ? '<span class="marke test">Test</span>' : ''}</h1>
+                <div class="unter">${datum(e.angelegt)} · ${uhr(e.angelegt)} Uhr${a.enr ? ` · ENR ${esc(a.enr)}` : ''}${e.abgeschlossen ? ' · abgeschlossen' : ''}</div>
+            </div>
+        </div>
+        <nav class="reiter">${reiter.map(([k, l]) => `<a href="#/e/${encodeURIComponent(e.id)}/${k}" class="${k === tab ? 'aktiv' : ''}">${l}</a>`).join('')}</nav>
+    </div>`;
+}
+
+function zeigeEinsatz(e, tab) {
+    const haupt = $('#haupt');
+    const inhalte = { uebersicht, karte: karteTab, ablauf, blatt: blattTab, mehr };
+    const f = inhalte[tab] || uebersicht;
+    haupt.innerHTML = kopf(e, tab) + '<div class="inhalt" id="inhalt"></div>';
+    haupt.scrollTop = 0;
+    f(e, $('#inhalt'));
+}
+
+// ---------- Übersicht ----------
+function box(titel, html, klasse = '') {
+    return html ? `<section class="karte-box ${klasse}"><h3>${esc(titel)}</h3>${html}</section>` : '';
+}
+function punkte(liste, telefon) {
+    if (liste.length === 0) return '';
+    if (liste.length === 1) return `<div class="wert">${telefon ? mitTelefon(liste[0]) : esc(liste[0])}</div>`;
+    return `<ul class="liste-punkte">${liste.map((x) => `<li class="wert">${telefon ? mitTelefon(x) : esc(x)}</li>`).join('')}</ul>`;
+}
+
+function uebersicht(e, el) {
+    const a = e.alarm || {};
+    const aao = aaoListe(a.aao);
+    const ohneAao = a.aao && /^Keine AAO vorhanden/i.test(a.aao);
+    const objekt = [a.tobj, a.obj].filter((x) => x).join(' im ');
+    const lat = parseFloat(a.lat), lon = parseFloat(a.lon);
+    const nav = Number.isFinite(lat) && Number.isFinite(lon)
+        ? `<div class="reihe mt"><a class="knopf klein" href="https://maps.apple.com/?daddr=${lat},${lon}&dirflg=d">Navigation starten</a>
+           <a class="knopf klein zweit" href="#/e/${encodeURIComponent(e.id)}/karte">Karte</a></div>` : '';
+    el.innerHTML = `
+        ${a.gk ? '<div class="info mt" style="margin:0 0 12px">Einige lange Texte wurden für die Übertragung gekürzt (mit … markiert).</div>' : ''}
+        ${e.test ? '<div class="info" style="margin:0 0 12px">Test-Einsatz – kein echter Alarm.</div>' : ''}
+        <div class="raster">
+            <section class="karte-box voll">
+                <h3>Ausrückefolge (AAO)</h3>
+                ${aao.length ? `<div class="aao">${aao.map((x) => `<span>${esc(x)}</span>`).join('')}</div>` : ''}
+                ${ohneAao ? `<div class="warnung">${esc(a.aao)}</div>` : ''}
+                ${!a.aao ? '<div class="klein-text">Keine Angabe</div>' : ''}
+            </section>
+            <section class="karte-box">
+                <h3>Einsatzort</h3>
+                ${a.so ? `<div class="wert gross">${esc(a.so)}</div>` : (objekt ? `<div class="wert gross">${esc(objekt)}</div>` : '')}
+                ${a.so && objekt && objekt !== a.so ? `<div class="wert">${esc(objekt)}</div>` : ''}
+                <div class="wert">${esc(a.adr || 'Keine Adresse')}</div>
+                ${a.ot ? `<div class="klein-text">Ortsteil ${esc(a.ot)}</div>` : ''}
+                ${nav}
+            </section>
+            ${box('Alarmtext', a.txt ? `<div class="wert">${esc(a.txt)}</div>` : '')}
+            ${box('Sonderobjekt', [a.soap ? `<div class="wert">${mitTelefon(a.soap)}</div>` : '', a.bma ? `<div class="wert gross">${esc(a.bma)}</div>` : ''].join(''))}
+            ${box('Löschwasser', punkte(teile(a.lw, /^Löschwasserversorgung:\s*/)) + (a.lwap ? `<div class="mt">${punkte(teile(a.lwap), true)}</div>` : ''))}
+            ${box('Anfahrt', punkte(teile(a.anf, /^Anfahrtsweg:\s*/)))}
+            ${box('Bereitstellungsraum', punkte(teile(a.br, /^Bereitstellungsraum:\s*/)))}
+            ${box('Hinweise / Sperrungen', punkte(teile(a.hw, /^Hinweis:\s*/)))}
+            ${a.gg ? `<section class="karte-box"><h3>Gefahrgut</h3><div class="warnung">${teile(a.gg, /^Gefahrstoff:\s*/).map(esc).join('<br>')}</div></section>` : ''}
+            ${box('Alarmierte Einheiten', a.einh ? `<div class="wert">${esc(a.einh)}</div>` : '')}
+            ${box('Rückmeldungen (Stand beim Versand)', a.rm ? `<div class="wert">${esc(a.rm)}</div>` : '')}
+        </div>`;
+}
+
+// ---------- Karte mit Zeichnen ----------
+function karteTab(e, el) {
+    const a = e.alarm || {};
+    el.style.padding = '0';
+    el.style.maxWidth = 'none';
+    const texte = [...new Set([...aaoListe(a.aao), ...KARTEN_TEXTE])];
+    el.innerHTML = `<div class="karte-wrap">
+        <div id="karte"></div>
+        <div class="karte-hinweis" id="karte-hinweis" hidden></div>
+        <div class="werkzeuge" id="werkzeuge">
+            <button class="chip an" data-modus="ansehen">Verschieben</button>
+            <button class="chip" data-modus="stift">Zeichnen</button>
+            <button class="chip" data-modus="text">Beschriften</button>
+            <span class="trenner"></span>
+            ${FARBEN.map((f, i) => `<button class="farbe${i === 0 ? ' an' : ''}" data-farbe="${f}" style="background:${f}" aria-label="Farbe"></button>`).join('')}
+            <button class="chip" data-breite="3">dünn</button><button class="chip an" data-breite="6">dick</button>
+            <span class="trenner"></span>
+            <button class="chip" data-aktion="zurueck">Rückgängig</button>
+            <button class="chip" data-aktion="leeren">Alles löschen</button>
+            <button class="chip" data-aktion="zentrieren">Einsatzort</button>
+            <div class="chips" id="textwahl" hidden style="flex-basis:100%">${texte.map((t) => `<button class="chip" data-text="${esc(t)}">${esc(t)}</button>`).join('')}<button class="chip" data-text="">Eigener Text …</button></div>
+        </div>
+    </div>`;
+    if (!window.L) {
+        $('#karte').innerHTML = '<div class="leerseite"><div><h2>Karte nicht verfügbar</h2><p>Die Kartenbibliothek konnte nicht geladen werden. Beim ersten Start wird einmal Internet gebraucht.</p></div></div>';
+        $('#werkzeuge').hidden = true;
+        return;
+    }
+    const lat = parseFloat(a.lat), lon = parseFloat(a.lon);
+    const hatOrt = Number.isFinite(lat) && Number.isFinite(lon);
+    const mitte = hatOrt ? [lat, lon] : REKEN;
+    karte = L.map('karte', { zoomSnap: 1, tap: false, attributionControl: true }).setView(mitte, hatOrt ? 17 : 13);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19, crossOrigin: true, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende',
+    }).addTo(karte);
+    if (hatOrt) {
+        L.circleMarker(mitte, { radius: 11, color: '#fff', weight: 3, fillColor: '#d32f2f', fillOpacity: 1 }).addTo(karte)
+            .bindTooltip('Einsatzstelle', { permanent: false });
+    } else {
+        const h = $('#karte-hinweis'); h.hidden = false; h.textContent = 'Keine Koordinaten im Alarm – Karte zeigt Reken';
+    }
+    const ebene = L.layerGroup().addTo(karte);
+    let elemente = ((e.karte && e.karte.elemente) || []).slice();
+    let modus = 'ansehen', farbe = FARBEN[0], breite = 6, textWahl = null;
+
+    const zeichneAlles = () => {
+        ebene.clearLayers();
+        for (const x of elemente) {
+            if (x.typ === 'linie') L.polyline(x.p, { color: x.f, weight: x.w, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(ebene);
+            if (x.typ === 'text') L.marker(x.p, { interactive: false, icon: L.divIcon({ className: 'kt', html: `<span style="color:${esc(x.f)};border-color:${esc(x.f)}">${esc(x.t)}</span>`, iconSize: null }) }).addTo(ebene);
+        }
+    };
+    const sichere = () => aendere((d) => { d.karte = { elemente }; return d; }, true);
+    zeichneAlles();
+
+    const setzeModus = (m) => {
+        modus = m;
+        $$('[data-modus]').forEach((b) => b.classList.toggle('an', b.dataset.modus === m));
+        $('#textwahl').hidden = m !== 'text';
+        if (m === 'ansehen') { karte.dragging.enable(); karte.touchZoom.enable(); } else { karte.dragging.disable(); karte.touchZoom.disable(); }
+    };
+
+    $('#werkzeuge').addEventListener('click', (ev) => {
+        const b = ev.target.closest('button');
+        if (!b) return;
+        if (b.dataset.modus) setzeModus(b.dataset.modus);
+        if (b.dataset.farbe) { farbe = b.dataset.farbe; $$('.farbe').forEach((x) => x.classList.toggle('an', x === b)); }
+        if (b.dataset.breite) { breite = Number(b.dataset.breite); $$('[data-breite]').forEach((x) => x.classList.toggle('an', x === b)); }
+        if (b.dataset.text !== undefined) {
+            textWahl = b.dataset.text;
+            $$('[data-text]').forEach((x) => x.classList.toggle('an', x === b));
+            toast('Jetzt auf die Karte tippen');
+        }
+        if (b.dataset.aktion === 'zurueck' && elemente.length) { elemente.pop(); zeichneAlles(); sichere(); }
+        if (b.dataset.aktion === 'leeren' && elemente.length && confirm('Alle Zeichnungen und Beschriftungen löschen?')) { elemente = []; zeichneAlles(); sichere(); }
+        if (b.dataset.aktion === 'zentrieren') karte.setView(mitte, hatOrt ? 17 : 13);
+    });
+
+    // Zeichnen: im Modus "Zeichnen" mit Finger oder Stift, im Modus "Verschieben" zeichnet der Apple Pencil trotzdem
+    const box = karte.getContainer();
+    let strich = null, linie = null, zeiger = null, rahmen = 0;
+    const punkt = (ev) => karte.containerPointToLatLng(L.point(ev.clientX - box.getBoundingClientRect().left, ev.clientY - box.getBoundingClientRect().top));
+    box.addEventListener('pointerdown', (ev) => {
+        if (ev.target.closest('.leaflet-control')) return;
+        if (modus === 'text') {
+            ev.stopPropagation(); ev.preventDefault();
+            let t = textWahl;
+            if (t === null) { toast('Zuerst einen Text auswählen'); return; }
+            if (t === '') t = prompt('Text für die Karte:') || '';
+            t = t.trim();
+            if (!t) return;
+            elemente.push({ typ: 'text', t: t.slice(0, 40), f: farbe, p: [punkt(ev).lat, punkt(ev).lng] });
+            zeichneAlles(); sichere();
+            return;
+        }
+        if (modus !== 'stift' && ev.pointerType !== 'pen') return;
+        if (zeiger !== null) return;
+        ev.stopPropagation(); ev.preventDefault();
+        zeiger = ev.pointerId;
+        box.setPointerCapture && box.setPointerCapture(ev.pointerId);
+        const p = punkt(ev);
+        strich = { typ: 'linie', f: farbe, w: breite, p: [[p.lat, p.lng]] };
+        linie = L.polyline(strich.p, { color: farbe, weight: breite, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(ebene);
+    }, true);
+    box.addEventListener('pointermove', (ev) => {
+        if (ev.pointerId !== zeiger || !strich) return;
+        ev.stopPropagation(); ev.preventDefault();
+        const p = punkt(ev);
+        const letzter = strich.p[strich.p.length - 1];
+        const a1 = karte.latLngToContainerPoint(letzter), a2 = karte.latLngToContainerPoint(p);
+        if (a1.distanceTo(a2) < 2) return;
+        strich.p.push([+p.lat.toFixed(7), +p.lng.toFixed(7)]);
+        if (!rahmen) rahmen = requestAnimationFrame(() => { rahmen = 0; linie && linie.setLatLngs(strich.p); });
+    }, true);
+    const ende = (ev) => {
+        if (ev.pointerId !== zeiger) return;
+        ev.stopPropagation();
+        zeiger = null;
+        if (strich && strich.p.length > 1) { elemente.push(strich); sichere(); } else if (linie) ebene.removeLayer(linie);
+        strich = null; linie = null;
+        zeichneAlles();
+    };
+    box.addEventListener('pointerup', ende, true);
+    box.addEventListener('pointercancel', ende, true);
+    // Leaflet hört zusätzlich auf touchstart/mousedown: beim Zeichnen, Beschriften und mit dem Apple Pencil nicht weitergeben,
+    // sonst verschiebt sich die Karte unter dem Stift
+    box.addEventListener('touchstart', (ev) => {
+        if (ev.target.closest('.leaflet-control')) return;
+        if (modus !== 'ansehen' || zeiger !== null || [...ev.changedTouches].some((t) => t.touchType === 'stylus')) ev.stopPropagation();
+    }, { capture: true, passive: true });
+    box.addEventListener('mousedown', (ev) => { if (zeiger !== null || modus !== 'ansehen') ev.stopPropagation(); }, true);
+}
+
+// ---------- Ablauf: Kräfte und Führungsvorgang ----------
+function ablauf(e, el) {
+    if (!Array.isArray(e.kraefte) || (e.kraefte.length === 0 && !e.kraefteBearbeitet)) {
+        const fz = aaoListe((e.alarm || {}).aao).map((n) => ({ id: neueId(), name: n, ankunft: null }));
+        if (fz.length) { e.kraefte = fz; aendere((d) => { d.kraefte = fz; return d; }, true); }
+    }
+    const jetzt = new Date();
+    el.innerHTML = `
+        <section class="karte-box">
+            <h3>Neuer Eintrag Führungsvorgang</h3>
+            <div class="eingabe-vorgang">
+                <input type="time" id="v-zeit" value="${z2(jetzt.getHours())}:${z2(jetzt.getMinutes())}" aria-label="Uhrzeit">
+                <select id="v-art" aria-label="Art">${ARTEN.map((a) => `<option>${esc(a)}</option>`).join('')}</select>
+                <textarea id="v-text" class="ganz" placeholder="Was ist passiert, was wurde veranlasst?"></textarea>
+                <div class="reihe ganz">
+                    ${SCHNELL.map((s) => `<button class="chip" data-schnell="${esc(s)}">${esc(s)}</button>`).join('')}
+                </div>
+                <div class="reihe ganz">
+                    <select id="v-prio" style="width:auto" aria-label="Priorität"><option value="">Priorität –</option><option>hoch</option><option>mittel</option><option>niedrig</option></select>
+                    <span style="flex:1"></span>
+                    <button class="knopf" id="v-add">Eintragen</button>
+                </div>
+            </div>
+        </section>
+        <section class="karte-box"><h3>Führungsvorgang</h3><div id="v-liste"></div></section>
+        <section class="karte-box"><h3>Kräfte</h3><div id="k-liste"></div>
+            <div class="mit-knopf mt"><input id="k-neu" placeholder="Fahrzeug oder Einheit hinzufügen (z. B. RTW 1-83-1)"><button class="knopf zweit" id="k-add">Hinzufügen</button></div>
+        </section>
+        <section class="karte-box"><h3>Automatisches Protokoll</h3>
+            ${(e.verlauf || []).map((v) => `<div class="fz"><span class="name">${uhr(v.zeit)}</span><span class="zeit">${esc(v.text)}</span></div>`).join('') || '<div class="klein-text">Leer</div>'}
+        </section>`;
+
+    const zeigeVorgang = () => {
+        const v = (aktuell.vorgang || []).slice().sort((x, y) => x.zeit.localeCompare(y.zeit));
+        $('#v-liste').innerHTML = v.length ? `<table class="tab"><thead><tr><th>Zeit</th><th>Art</th><th>Eintrag</th><th>Prio</th><th>erl.</th><th></th></tr></thead><tbody>
+            ${v.map((x) => `<tr class="${x.erledigt ? 'erledigt' : ''}"><td class="z">${esc(x.zeit)}</td><td class="klein-text">${esc(x.art)}</td>
+                <td class="wert">${esc(x.text)}</td><td class="${x.prio === 'hoch' ? 'prio-hoch' : ''}">${esc(x.prio || '')}</td>
+                <td class="k"><input type="checkbox" class="haken" data-erl="${x.id}" ${x.erledigt ? 'checked' : ''} aria-label="erledigt"></td>
+                <td class="k"><button class="mini" data-del="${x.id}" aria-label="Löschen">✕</button></td></tr>`).join('')}
+            </tbody></table>` : '<div class="klein-text">Noch keine Einträge.</div>';
+    };
+    const zeigeKraefte = () => {
+        const k = aktuell.kraefte || [];
+        $('#k-liste').innerHTML = k.length ? k.map((f) => `<div class="fz"><span class="name">${esc(f.name)}</span>
+            <span class="zeit">${f.ankunft ? `an Einsatzstelle ${uhr(f.ankunft)} Uhr` : 'unterwegs / nicht gemeldet'}</span>
+            ${f.ankunft ? `<button class="mini" data-k-zurueck="${f.id}">Zurücksetzen</button>` : `<button class="knopf klein" data-k-an="${f.id}">Ankunft</button>`}
+            <button class="mini" data-k-del="${f.id}" aria-label="Entfernen">✕</button></div>`).join('') : '<div class="klein-text">Keine Kräfte eingetragen.</div>';
+    };
+    zeigeVorgang(); zeigeKraefte();
+
+    const neuerEintrag = async (text, art) => {
+        const x = { id: neueId(), zeit: $('#v-zeit').value || uhr(Date.now()), art: art || $('#v-art').value, text, prio: $('#v-prio').value, erledigt: false };
+        await aendere((d) => { d.vorgang = [...(d.vorgang || []), x]; return d; }, true);
+        zeigeVorgang();
+    };
+
+    el.addEventListener('click', async (ev) => {
+        const b = ev.target.closest('button, input[type=checkbox]');
+        if (!b) return;
+        if (b.dataset.schnell) {
+            const t = $('#v-text');
+            t.value = t.value ? `${t.value}\n${b.dataset.schnell}: ` : `${b.dataset.schnell}: `;
+            t.focus();
+        }
+        if (b.id === 'v-add') {
+            const t = $('#v-text').value.trim();
+            if (!t) { toast('Bitte einen Text eingeben'); return; }
+            await neuerEintrag(t);
+            $('#v-text').value = ''; $('#v-prio').value = '';
+            const n = new Date(); $('#v-zeit').value = `${z2(n.getHours())}:${z2(n.getMinutes())}`;
+            toast('Eingetragen');
+        }
+        if (b.dataset.erl) {
+            const id = b.dataset.erl, an = b.checked;
+            await aendere((d) => { (d.vorgang || []).forEach((x) => { if (x.id === id) x.erledigt = an; }); return d; }, true);
+            zeigeVorgang();
+        }
+        if (b.dataset.del && confirm('Eintrag löschen?')) {
+            const id = b.dataset.del;
+            await aendere((d) => { d.vorgang = (d.vorgang || []).filter((x) => x.id !== id); return d; }, true);
+            zeigeVorgang();
+        }
+        if (b.dataset.kAn) {
+            const id = b.dataset.kAn, zeit = Date.now();
+            const f = (aktuell.kraefte || []).find((x) => x.id === id);
+            await aendere((d) => { (d.kraefte || []).forEach((x) => { if (x.id === id) x.ankunft = zeit; }); d.kraefteBearbeitet = true; return d; }, true);
+            const n = new Date(zeit);
+            await aendere((d) => { d.vorgang = [...(d.vorgang || []), { id: neueId(), zeit: `${z2(n.getHours())}:${z2(n.getMinutes())}`, art: 'Rückmeldung / Notiz', text: `${f ? f.name : 'Fahrzeug'} an Einsatzstelle`, prio: '', erledigt: true }]; return d; }, true);
+            zeigeKraefte(); zeigeVorgang();
+        }
+        if (b.dataset.kZurueck) {
+            const id = b.dataset.kZurueck;
+            await aendere((d) => { (d.kraefte || []).forEach((x) => { if (x.id === id) x.ankunft = null; }); return d; }, true);
+            zeigeKraefte();
+        }
+        if (b.dataset.kDel) {
+            const id = b.dataset.kDel;
+            await aendere((d) => { d.kraefte = (d.kraefte || []).filter((x) => x.id !== id); d.kraefteBearbeitet = true; return d; }, true);
+            zeigeKraefte();
+        }
+        if (b.id === 'k-add') {
+            const name = $('#k-neu').value.trim();
+            if (!name) return;
+            await aendere((d) => { d.kraefte = [...(d.kraefte || []), { id: neueId(), name, ankunft: null }]; d.kraefteBearbeitet = true; return d; }, true);
+            $('#k-neu').value = '';
+            zeigeKraefte();
+        }
+    });
+}
+
+// ---------- Taktisches Arbeitsblatt ----------
+function feldWert(e, f) {
+    const b = e.blatt || {};
+    if (b[f.k] !== undefined) return b[f.k];
+    return f.vor ? (f.vor(e.alarm || {}, e) || '') : (f.t === 'mehr' || f.t === 'tabelle' ? [] : '');
+}
+
+function feldHtml(e, f) {
+    const w = feldWert(e, f);
+    const ganz = f.halb ? '' : ' ganz';
+    const id = `f-${f.k}`;
+    switch (f.t) {
+        case 'area':
+            return `<label class="feld${ganz}"><span>${esc(f.l)}</span><textarea id="${id}" data-k="${f.k}">${esc(w)}</textarea></label>`;
+        case 'zahl': {
+            const h = f.hinweis ? f.hinweis(parseFloat(String(w).replace(',', '.'))) : '';
+            return `<label class="feld${ganz}"><span>${esc(f.l)}</span><input id="${id}" data-k="${f.k}" inputmode="decimal" value="${esc(w)}"><small data-hinweis="${f.k}">${esc(h)}</small></label>`;
+        }
+        case 'zeit':
+            return `<label class="feld${ganz}"><span>${esc(f.l)}</span><div class="mit-knopf"><input id="${id}" data-k="${f.k}" value="${esc(w)}"><button type="button" class="knopf zweit klein" data-jetzt="${f.k}">Jetzt</button></div></label>`;
+        case 'wahl':
+            return `<div class="feld ganz"><span>${esc(f.l)}</span><div class="chips">${f.opt.map((o) => `<button type="button" class="chip${w === o ? ' an' : ''}" data-wahl="${f.k}" data-wert="${esc(o)}">${esc(o)}</button>`).join('')}</div></div>`;
+        case 'mehr': {
+            const liste = Array.isArray(w) ? w : [];
+            return `<div class="feld ganz"><span>${esc(f.l)}</span><div class="chips">${f.opt.map((o) => `<button type="button" class="chip${liste.includes(o) ? ' an' : ''}" data-mehr="${f.k}" data-wert="${esc(o)}">${esc(o)}</button>`).join('')}</div></div>`;
+        }
+        case 'tabelle': {
+            const zeilen = Array.isArray(w) ? w : [];
+            return `<div class="feld ganz"><span>${esc(f.l)}</span>
+                <table class="tab"><thead><tr>${f.spalten.map((s) => `<th>${esc(s.l)}</th>`).join('')}<th></th></tr></thead>
+                <tbody>${zeilen.map((z, i) => `<tr>${f.spalten.map((s) => `<td>${s.opt
+                    ? `<select data-tab="${f.k}" data-zeile="${i}" data-spalte="${s.k}">${s.opt.map((o) => `<option${z[s.k] === o ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`
+                    : `<input data-tab="${f.k}" data-zeile="${i}" data-spalte="${s.k}" value="${esc(z[s.k] || '')}">`}</td>`).join('')}
+                    <td class="k"><button type="button" class="mini" data-tab-del="${f.k}" data-zeile="${i}" aria-label="Zeile löschen">✕</button></td></tr>`).join('')}</tbody></table>
+                <div><button type="button" class="knopf zweit klein mt" data-tab-add="${f.k}">+ Zeile</button></div></div>`;
+        }
+        default:
+            return `<label class="feld${ganz}"><span>${esc(f.l)}</span><input id="${id}" data-k="${f.k}" value="${esc(w)}"></label>`;
+    }
+}
+
+function ausgefuellt(e, abschnitt) {
+    return abschnitt.felder.filter((f) => {
+        const w = feldWert(e, f);
+        return Array.isArray(w) ? w.length > 0 : String(w).trim() !== '';
+    }).length;
+}
+
+function blattTab(e, el) {
+    const offen = aktuell.blattOffen || ['kopf', 'lage'];
+    el.innerHTML = `<p class="klein-text" style="margin-top:0">Nach dem Taktischen Arbeitsblatt Führungsstufe A + B (IdF NRW). Felder aus dem Alarm sind vorausgefüllt. Alles wird sofort auf dem iPad gespeichert.</p>
+        ${BLATT.map((s) => `<details class="abschnitt karte-box" data-abschnitt="${s.id}" ${offen.includes(s.id) ? 'open' : ''}>
+            <summary>${esc(s.titel)} <span class="zahl" data-zahl="${s.id}">${ausgefuellt(e, s) || ''}</span></summary>
+            <div class="formular">${s.felder.map((f) => feldHtml(e, f)).join('')}</div>
+        </details>`).join('')}`;
+    $$('.zahl', el).forEach((z) => { if (!z.textContent) z.hidden = true; });
+
+    const feldDef = (k) => { for (const s of BLATT) for (const f of s.felder) if (f.k === k) return { s, f }; return {}; };
+    const zaehle = (k) => {
+        const { s } = feldDef(k);
+        if (!s) return;
+        const z = $(`[data-zahl="${s.id}"]`, el);
+        const n = ausgefuellt(aktuell, s);
+        z.textContent = n || ''; z.hidden = !n;
+    };
+    const setze = (k, wert, sofort) => {
+        aktuell.blatt = { ...(aktuell.blatt || {}), [k]: wert };
+        const fn = (d) => { d.blatt = { ...(d.blatt || {}), [k]: wert }; return d; };
+        fn.key = `blatt-${k}`;
+        zaehle(k);
+        return aendere(fn, sofort);
+    };
+
+    el.addEventListener('input', (ev) => {
+        const t = ev.target;
+        if (t.dataset.k) {
+            setze(t.dataset.k, t.value);
+            const { f } = feldDef(t.dataset.k);
+            if (f && f.hinweis) $(`[data-hinweis="${f.k}"]`, el).textContent = f.hinweis(parseFloat(t.value.replace(',', '.')));
+        }
+        if (t.dataset.tab) {
+            const k = t.dataset.tab;
+            const { f } = feldDef(k);
+            const zeilen = JSON.parse(JSON.stringify(feldWert(aktuell, f)));
+            zeilen[Number(t.dataset.zeile)][t.dataset.spalte] = t.value;
+            setze(k, zeilen);
+        }
+    });
+    el.addEventListener('change', (ev) => { if (ev.target.tagName === 'SELECT') ev.target.dispatchEvent(new Event('input', { bubbles: true })); });
+    el.addEventListener('click', async (ev) => {
+        const b = ev.target.closest('button');
+        if (!b) return;
+        if (b.dataset.wahl) {
+            const k = b.dataset.wahl, wert = b.classList.contains('an') ? '' : b.dataset.wert;
+            $$(`[data-wahl="${k}"]`, el).forEach((x) => x.classList.toggle('an', x === b && wert !== ''));
+            setze(k, wert, true);
+        }
+        if (b.dataset.mehr) {
+            const k = b.dataset.mehr;
+            b.classList.toggle('an');
+            setze(k, $$(`[data-mehr="${k}"].an`, el).map((x) => x.dataset.wert), true);
+        }
+        if (b.dataset.jetzt) {
+            const k = b.dataset.jetzt, inp = $(`[data-k="${k}"]`, el);
+            inp.value = `${uhr(Date.now())} Uhr (${dtg(Date.now())})`;
+            setze(k, inp.value, true);
+        }
+        if (b.dataset.tabAdd || b.dataset.tabDel) {
+            const k = b.dataset.tabAdd || b.dataset.tabDel;
+            const { f } = feldDef(k);
+            let zeilen = JSON.parse(JSON.stringify(feldWert(aktuell, f)));
+            if (b.dataset.tabAdd) zeilen.push({});
+            else zeilen = zeilen.filter((_, i) => i !== Number(b.dataset.zeile));
+            await setze(k, zeilen, true);
+            const det = b.closest('details');
+            const sec = BLATT.find((s) => s.id === det.dataset.abschnitt);
+            $('.formular', det).innerHTML = sec.felder.map((x) => feldHtml(aktuell, x)).join('');
+        }
+    });
+    el.addEventListener('toggle', () => {
+        const offenNeu = $$('details[open]', el).map((d) => d.dataset.abschnitt);
+        aktuell.blattOffen = offenNeu;
+        const fn = (d) => { d.blattOffen = offenNeu; return d; }; fn.key = 'offen';
+        aendere(fn);
+    }, true);
+}
+
+// ---------- Export ----------
+function mehr(e, el) {
+    el.innerHTML = `
+        <section class="karte-box">
+            <h3>Einsatzbericht als PDF</h3>
+            <p>Enthält Einsatzdaten, Kartenskizze, Kräfte, Führungsvorgang, Arbeitsblatt und Protokoll. Danach über „Teilen“ speichern, drucken oder per AirDrop/Mail weitergeben.</p>
+            <button class="knopf" id="pdf">PDF erstellen</button>
+        </section>
+        <section class="karte-box">
+            <h3>Sicherung</h3>
+            <p>Den Einsatz als Datei sichern (z. B. in Dateien oder per AirDrop auf ein anderes iPad) und dort wieder einlesen.</p>
+            <div class="reihe"><button class="knopf zweit" id="json">Als Datei sichern</button></div>
+        </section>
+        <section class="karte-box">
+            <h3>Einsatz</h3>
+            <div class="reihe">
+                <button class="knopf zweit" id="abschluss">${e.abgeschlossen ? 'Wieder öffnen' : 'Als abgeschlossen markieren'}</button>
+                <button class="knopf gefahr" id="loeschen">Einsatz löschen</button>
+            </div>
+        </section>`;
+    $('#pdf').onclick = () => erstellePdf(aktuell).catch((err) => { console.error(err); alert(`PDF konnte nicht erstellt werden: ${err.message}`); });
+    $('#json').onclick = () => {
+        const d = new Blob([JSON.stringify({ format: 'ff-reken-einsatz', version: 1, einsatz: aktuell }, null, 1)], { type: 'application/json' });
+        teileDatei(d, `Einsatz ${datum(aktuell.angelegt)} ${(aktuell.alarm || {}).sw || ''}.json`.replace(/[^\wäöüÄÖÜß .-]/g, ''));
+    };
+    $('#abschluss').onclick = async () => {
+        const an = !aktuell.abgeschlossen;
+        await aendere((d) => { d.abgeschlossen = an; d.verlauf.push({ zeit: Date.now(), text: an ? 'Einsatz abgeschlossen' : 'Einsatz wieder geöffnet' }); return d; }, true);
+        route();
+    };
+    $('#loeschen').onclick = async () => {
+        if (!confirm('Diesen Einsatz mit allen Einträgen endgültig vom iPad löschen?')) return;
+        await DB.loesche(aktuell.id);
+        await ladeListe();
+        location.hash = '#/';
+    };
+}
+
+async function teileDatei(blob, name) {
+    const datei = new File([blob], name, { type: blob.type });
+    if (navigator.canShare && navigator.canShare({ files: [datei] })) {
+        try { await navigator.share({ files: [datei], title: name }); return; } catch (err) { if (err.name === 'AbortError') return; }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+function ladeSkript(src) {
+    return new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = src; s.crossOrigin = 'anonymous'; s.onload = res; s.onerror = () => rej(new Error('Bibliothek konnte nicht geladen werden (beim ersten Mal wird Internet gebraucht)'));
+        document.head.appendChild(s);
+    });
+}
+
+/** Kartenskizze als Bild: OSM-Kacheln (falls verfügbar) + Zeichnungen + Einsatzort. Unabhängig von der Kartenansicht. */
+async function kartenBild(e, breite = 1400, hoehe = 900) {
+    const a = e.alarm || {};
+    const lat = parseFloat(a.lat), lon = parseFloat(a.lon);
+    const punkteAlle = [];
+    if (Number.isFinite(lat) && Number.isFinite(lon)) punkteAlle.push([lat, lon]);
+    for (const x of ((e.karte && e.karte.elemente) || [])) {
+        if (x.typ === 'linie') punkteAlle.push(...x.p); else punkteAlle.push(x.p);
+    }
+    if (punkteAlle.length === 0) return null;
+    const proj = (p, z) => {
+        const s = 256 * 2 ** z, sin = Math.sin(p[0] * Math.PI / 180);
+        return [(p[1] + 180) / 360 * s, (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * s];
+    };
+    let z = 18;
+    for (; z > 10; z--) {
+        const xy = punkteAlle.map((p) => proj(p, z));
+        const bx = Math.max(...xy.map((q) => q[0])) - Math.min(...xy.map((q) => q[0]));
+        const by = Math.max(...xy.map((q) => q[1])) - Math.min(...xy.map((q) => q[1]));
+        if (bx < breite * 0.8 && by < hoehe * 0.8) break;
+    }
+    const xy = punkteAlle.map((p) => proj(p, z));
+    const mx = (Math.max(...xy.map((q) => q[0])) + Math.min(...xy.map((q) => q[0]))) / 2;
+    const my = (Math.max(...xy.map((q) => q[1])) + Math.min(...xy.map((q) => q[1]))) / 2;
+    const x0 = mx - breite / 2, y0 = my - hoehe / 2;
+    const c = document.createElement('canvas');
+    c.width = breite; c.height = hoehe;
+    const g = c.getContext('2d');
+    g.fillStyle = '#eeeeee'; g.fillRect(0, 0, breite, hoehe);
+    const kacheln = [];
+    for (let tx = Math.floor(x0 / 256); tx <= Math.floor((x0 + breite) / 256); tx++) {
+        for (let ty = Math.floor(y0 / 256); ty <= Math.floor((y0 + hoehe) / 256); ty++) {
+            kacheln.push(new Promise((res) => {
+                const img = new Image();
+                img.crossOrigin = 'anonymous';
+                const t = setTimeout(() => res(), 8000);
+                img.onload = () => { clearTimeout(t); g.drawImage(img, tx * 256 - x0, ty * 256 - y0); res(); };
+                img.onerror = () => { clearTimeout(t); res(); };
+                img.src = `https://tile.openstreetmap.org/${z}/${tx}/${ty}.png`;
+            }));
+        }
+    }
+    await Promise.all(kacheln);
+    const P = (p) => { const q = proj(p, z); return [q[0] - x0, q[1] - y0]; };
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    for (const x of ((e.karte && e.karte.elemente) || [])) {
+        if (x.typ === 'linie') {
+            g.strokeStyle = x.f; g.lineWidth = x.w * 1.4;
+            g.beginPath();
+            x.p.forEach((p, i) => { const [px, py] = P(p); if (i) g.lineTo(px, py); else g.moveTo(px, py); });
+            g.stroke();
+        }
+    }
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        const [px, py] = P([lat, lon]);
+        g.beginPath(); g.arc(px, py, 13, 0, 2 * Math.PI); g.fillStyle = '#d32f2f'; g.fill(); g.lineWidth = 4; g.strokeStyle = '#fff'; g.stroke();
+    }
+    g.font = 'bold 22px -apple-system, Helvetica, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (const x of ((e.karte && e.karte.elemente) || [])) {
+        if (x.typ !== 'text') continue;
+        const [px, py] = P(x.p);
+        const w = g.measureText(x.t).width + 14;
+        g.fillStyle = 'rgba(255,255,255,.92)'; g.fillRect(px - w / 2, py - 16, w, 32);
+        g.strokeStyle = x.f; g.lineWidth = 3; g.strokeRect(px - w / 2, py - 16, w, 32);
+        g.fillStyle = x.f; g.fillText(x.t, px, py + 1);
+    }
+    g.font = '16px -apple-system, Helvetica, sans-serif'; g.textAlign = 'right'; g.fillStyle = 'rgba(0,0,0,.7)';
+    g.fillText('Karte: © OpenStreetMap-Mitwirkende', breite - 10, hoehe - 14);
+    try { return c.toDataURL('image/jpeg', 0.85); } catch (err) { return null; }
+}
+
+async function erstellePdf(e) {
+    if (!window.jspdf) await ladeSkript('https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js');
+    toast('PDF wird erstellt …');
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+    const a = e.alarm || {};
+    const L0 = 15, B = 180, UNTEN = 282;
+    let y = 18;
+    const neueSeiteWennNoetig = (h) => { if (y + h > UNTEN) { doc.addPage(); y = 18; } };
+    const ueberschrift = (t) => {
+        neueSeiteWennNoetig(14);
+        y += 4;
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(150, 0, 0);
+        doc.text(t, L0, y); y += 2;
+        doc.setDrawColor(200, 200, 200); doc.line(L0, y, L0 + B, y); y += 5;
+        doc.setTextColor(0, 0, 0);
+    };
+    // Die PDF-Standardschrift kennt nur westeuropäische Zeichen (Umlaute, ß, €, –, … gehen)
+    const pdfText = (t) => String(t).replace(/→/g, '->').replace(/[^\n\x20-\x7E\xA0-\xFF€‚„…†‡‰‹›‘’“”•–—™]/g, '?');
+    const zeile = (label, roh) => {
+        label = pdfText(label);
+        const wert = Array.isArray(roh) ? roh.map(pdfText) : pdfText(roh === undefined || roh === null ? '' : roh);
+        const w = Array.isArray(wert) ? wert.join(', ') : wert;
+        if (!w.trim()) return;
+        doc.setFontSize(10);
+        const zeilen = doc.splitTextToSize(w, B - 52);
+        neueSeiteWennNoetig(zeilen.length * 4.6 + 1.5);
+        doc.setFont('helvetica', 'bold'); doc.text(doc.splitTextToSize(label, 48), L0, y);
+        doc.setFont('helvetica', 'normal'); doc.text(zeilen, L0 + 52, y);
+        y += Math.max(zeilen.length, doc.splitTextToSize(label, 48).length) * 4.6 + 1.5;
+    };
+
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(18);
+    doc.text(pdfText(`Einsatzbericht: ${a.sw || 'ohne Stichwort'}${e.test ? ' (TEST)' : ''}`), L0, y); y += 7;
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(90, 90, 90);
+    doc.text(`Freiwillige Feuerwehr Reken · ${datum(e.angelegt)} ${uhr(e.angelegt)} Uhr · DTG ${dtg(e.angelegt)}${e.abgeschlossen ? ' · abgeschlossen' : ''}`, L0, y); y += 4;
+    doc.setTextColor(0, 0, 0);
+
+    ueberschrift('Einsatzdaten');
+    zeile('Stichwort', a.sw); zeile('Einsatznummer', a.enr); zeile('Adresse', a.adr); zeile('Ortsteil', a.ot);
+    zeile('Objekt', [a.tobj, a.obj].filter((x) => x).join(' im ')); zeile('Sonderobjekt', a.so); zeile('AAO', a.aao);
+    zeile('Alarmtext', a.txt); zeile('Alarmierte Einheiten', a.einh); zeile('Ansprechpartner Objekt', a.soap); zeile('BMA', a.bma);
+    zeile('Löschwasser', teile(a.lw, /^Löschwasserversorgung:\s*/).join('\n')); zeile('Ansprechpartner Löschwasser', a.lwap);
+    zeile('Anfahrt', teile(a.anf, /^Anfahrtsweg:\s*/).join('\n')); zeile('Bereitstellungsraum', teile(a.br, /^Bereitstellungsraum:\s*/).join('\n'));
+    zeile('Hinweise', teile(a.hw, /^Hinweis:\s*/).join('\n')); zeile('Gefahrgut', teile(a.gg, /^Gefahrstoff:\s*/).join('\n'));
+    zeile('Rückmeldungen', a.rm); zeile('Koordinaten', a.lat && a.lon ? `${a.lat}, ${a.lon}  (UTM ${utmText(a.lat, a.lon)})` : '');
+
+    const bild = await kartenBild(e);
+    if (bild) {
+        ueberschrift('Lageskizze');
+        const h = B * 900 / 1400;
+        neueSeiteWennNoetig(h + 2);
+        doc.addImage(bild, 'JPEG', L0, y, B, h);
+        y += h + 3;
+    }
+
+    if ((e.kraefte || []).length) {
+        ueberschrift('Kräfte');
+        for (const f of e.kraefte) zeile(f.name, f.ankunft ? `an Einsatzstelle ${uhr(f.ankunft)} Uhr` : 'nicht als angekommen gemeldet');
+    }
+    if ((e.vorgang || []).length) {
+        ueberschrift('Führungsvorgang');
+        for (const v of e.vorgang.slice().sort((p, q) => p.zeit.localeCompare(q.zeit))) {
+            zeile(`${v.zeit}  ${v.art}`, `${v.text}${v.prio ? `  [Prio ${v.prio}]` : ''}${v.erledigt ? '  (erledigt)' : ''}`);
+        }
+    }
+    for (const s of BLATT) {
+        const gefuellt = s.felder.filter((f) => { const w = feldWert(e, f); return Array.isArray(w) ? w.length : String(w).trim(); });
+        if (!gefuellt.length) continue;
+        ueberschrift(`Arbeitsblatt: ${s.titel}`);
+        for (const f of gefuellt) {
+            const w = feldWert(e, f);
+            if (f.t === 'tabelle') w.forEach((z, i) => zeile(`${f.l} ${i + 1}`, f.spalten.map((sp) => z[sp.k] ? `${sp.l}: ${z[sp.k]}` : '').filter((x) => x).join(' · ')));
+            else zeile(f.l, w);
+        }
+    }
+    if ((e.verlauf || []).length) {
+        ueberschrift('Automatisches Protokoll');
+        for (const v of e.verlauf) zeile(`${datum(v.zeit)} ${uhr(v.zeit)}`, v.text);
+    }
+
+    const n = doc.getNumberOfPages();
+    for (let i = 1; i <= n; i++) {
+        doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120, 120, 120);
+        doc.text(`Erstellt ${datum(Date.now())} ${uhr(Date.now())} · Seite ${i} von ${n}`, L0, 292);
+    }
+    const name = `Einsatzbericht ${datum(e.angelegt)} ${a.sw || ''}.pdf`.replace(/[^\wäöüÄÖÜß .-]/g, '').replace(/\s+/g, ' ');
+    await teileDatei(doc.output('blob'), name);
+}
+
+// ---------- Neuer Einsatz von Hand ----------
+function zeigeNeu() {
+    $('#haupt').innerHTML = `<div class="kopf"><div class="zeile"><a class="knopf zweit klein zurueck" href="#/">‹ Liste</a><div class="titel"><h1>Einsatz von Hand anlegen</h1></div></div><div style="height:10px"></div></div>
+    <div class="inhalt"><section class="karte-box"><div class="formular">
+        <label class="feld ganz"><span>Stichwort</span><input id="n-sw" placeholder="z. B. Feuer klein"></label>
+        <label class="feld ganz"><span>Adresse / Einsatzort</span><input id="n-adr"></label>
+        <label class="feld ganz"><span>Bemerkung</span><textarea id="n-txt"></textarea></label>
+        <div class="feld ganz"><span>Koordinaten (für die Karte)</span><div class="mit-knopf"><input id="n-ort" placeholder="Breite, Länge" readonly><button class="knopf zweit" id="n-gps" type="button">Aktuellen Standort übernehmen</button></div></div>
+    </div><div class="reihe mt"><button class="knopf" id="n-ok">Anlegen</button></div></section></div>`;
+    let ort = null;
+    $('#n-gps').onclick = () => {
+        if (!navigator.geolocation) { toast('Standort nicht verfügbar'); return; }
+        navigator.geolocation.getCurrentPosition((p) => {
+            ort = [p.coords.latitude.toFixed(6), p.coords.longitude.toFixed(6)];
+            $('#n-ort').value = ort.join(', ');
+        }, () => toast('Standort konnte nicht bestimmt werden'), { enableHighAccuracy: true, timeout: 15000 });
+    };
+    $('#n-ok').onclick = async () => {
+        const sw = $('#n-sw').value.trim();
+        if (!sw) { toast('Bitte ein Stichwort eingeben'); return; }
+        const jetzt = Date.now();
+        const id = `m${jetzt.toString(36)}`;
+        const alarm = { v: 1, id, sw, adr: $('#n-adr').value.trim(), txt: $('#n-txt').value.trim(), dt: `${datum(jetzt)} ${uhr(jetzt)} Uhr` };
+        if (ort) { alarm.lat = ort[0]; alarm.lon = ort[1]; }
+        await DB.speichere({ id, quelle: 'manuell', test: false, alarm, angelegt: jetzt, geaendert: jetzt, verlauf: [{ zeit: jetzt, text: 'Einsatz von Hand angelegt' }], vorgang: [], blatt: {}, karte: { elemente: [] }, kraefte: [], abgeschlossen: false });
+        await ladeListe();
+        location.hash = `#/e/${id}/uebersicht`;
+    };
+}
+
+// ---------- Einrichtung ----------
+async function aboHolen() {
+    if (!('serviceWorker' in navigator)) return null;
+    const reg = await navigator.serviceWorker.ready;
+    return reg.pushManager ? reg.pushManager.getSubscription() : null;
+}
+
+async function zeigeEinrichtung() {
+    const schluessel = (await DB.einst('vapid')) || '';
+    const geraet = (await DB.einst('geraetename')) || '';
+    const aufbewahrung = (await DB.einst('aufbewahrungTage')) || 0;
+    const abo = await aboHolen().catch(() => null);
+    const erlaubt = typeof Notification !== 'undefined' ? Notification.permission : 'nicht unterstützt';
+    const pushGeht = 'PushManager' in window && 'serviceWorker' in navigator;
+    const code = abo ? JSON.stringify({ endpoint: abo.endpoint, keys: abo.toJSON().keys }) : '';
+    const aboGeaendert = await DB.einst('aboGeaendert');
+
+    $('#haupt').innerHTML = `<div class="kopf"><div class="zeile"><a class="knopf zweit klein zurueck" href="#/">‹ Liste</a><div class="titel"><h1>Einrichtung</h1><div class="unter">Version ${APP_VERSION}</div></div></div><div style="height:10px"></div></div>
+    <div class="inhalt schritte">
+        ${aboGeaendert ? '<div class="warnung" style="margin-bottom:12px">Das iPad hat einen neuen Geräte-Code bekommen. Bitte unten neu registrieren und den neuen Code im Adapter eintragen.</div>' : ''}
+        <section class="karte-box schritt ${istApp() ? 'ok' : ''}">
+            <h2>Als App auf den Home-Bildschirm</h2>
+            ${istApp() ? '<p>Erledigt – die App läuft im Vollbild.</p>'
+        : '<p>In Safari auf <b>Teilen</b> tippen, dann <b>Zum Home-Bildschirm</b>. Danach die App über das neue Symbol öffnen und hier weitermachen. Mitteilungen funktionieren auf iPad und iPhone nur so (ab iOS/iPadOS 16.4).</p>'}
+        </section>
+        <section class="karte-box schritt ${schluessel ? 'ok' : ''}">
+            <h2>Schlüssel aus dem Adapter eintragen</h2>
+            <p>Im ioBroker unter FF Reken → Reiter <b>iPad-Push</b> → „Schlüssel für die App“ kopieren und hier einfügen.</p>
+            <div class="mit-knopf"><input id="e-schluessel" class="code" value="${esc(schluessel)}" placeholder="B…" autocapitalize="off" autocomplete="off" spellcheck="false"><button class="knopf zweit" id="e-schluessel-ok">Speichern</button></div>
+        </section>
+        <section class="karte-box schritt ${abo && erlaubt === 'granted' ? 'ok' : ''}">
+            <h2>Mitteilungen erlauben und registrieren</h2>
+            <p class="klein-text">Status: Mitteilungen ${esc(erlaubt === 'granted' ? 'erlaubt' : erlaubt === 'denied' ? 'abgelehnt (in den iPad-Einstellungen unter Mitteilungen ändern)' : erlaubt === 'default' ? 'noch nicht gefragt' : erlaubt)} · ${abo ? 'registriert' : 'nicht registriert'}</p>
+            ${pushGeht ? '' : '<div class="warnung">Dieses Gerät oder dieser Browser unterstützt keine Mitteilungen. Auf dem iPad die App vom Home-Bildschirm öffnen (iPadOS 16.4 oder neuer).</div>'}
+            <div class="reihe"><button class="knopf" id="e-reg" ${pushGeht && schluessel ? '' : 'disabled'}>${abo ? 'Neu registrieren' : 'Registrieren'}</button></div>
+        </section>
+        <section class="karte-box schritt ${code ? 'ok' : ''}">
+            <h2>Geräte-Code in den Adapter eintragen</h2>
+            ${code ? `<p>Diesen Code im Adapter in die Tabelle „Geräte“ einfügen, speichern und den Test-Einsatz senden.</p>
+                <textarea class="code" readonly id="e-code" rows="5">${esc(code)}</textarea>
+                <div class="reihe mt"><button class="knopf zweit" id="e-kopieren">Kopieren</button><button class="knopf zweit" id="e-teilen">Teilen (AirDrop, Notiz …)</button></div>`
+        : '<p class="klein-text">Erscheint nach der Registrierung.</p>'}
+        </section>
+        <section class="karte-box">
+            <h2>Einstellungen</h2>
+            <div class="formular mt">
+                <label class="feld"><span>Gerätename (nur zur Anzeige)</span><input id="e-name" value="${esc(geraet)}" placeholder="z. B. iPad ELW"></label>
+                <label class="feld"><span>Einsätze automatisch löschen nach</span><select id="e-aufb">
+                    ${[[0, 'nie'], [30, '30 Tagen'], [90, '90 Tagen'], [180, '180 Tagen'], [365, '1 Jahr']].map(([v, l]) => `<option value="${v}" ${Number(aufbewahrung) === v ? 'selected' : ''}>${l}</option>`).join('')}
+                </select></label>
+            </div>
+            <p class="klein-text">Einsatzdaten enthalten personenbezogene Angaben (Adressen, Ansprechpartner). Sie bleiben nur auf diesem iPad. Bitte das iPad mit Code oder Face ID sichern.</p>
+        </section>
+        <section class="karte-box">
+            <h2>Ausprobieren</h2>
+            <p>Legt einen Beispiel-Einsatz mit erfundenen Daten an, um Karte, Ablauf und Arbeitsblatt zu testen.</p>
+            <div class="reihe"><button class="knopf zweit" id="e-beispiel">Beispiel-Einsatz anlegen</button><label class="knopf zweit">Sicherung einlesen<input type="file" id="e-import" accept="application/json,.json" hidden></label></div>
+        </section>
+    </div>`;
+
+    $('#e-schluessel-ok').onclick = async () => {
+        const k = $('#e-schluessel').value.trim();
+        try { if (schluesselBytes(k).length !== 65) throw new Error(); } catch (err) { toast('Das ist kein gültiger Schlüssel'); return; }
+        await DB.setzeEinst('vapid', k);
+        toast('Schlüssel gespeichert');
+        zeigeEinrichtung();
+    };
+    $('#e-reg').onclick = async () => {
+        try {
+            const erlaubnis = await Notification.requestPermission();
+            if (erlaubnis !== 'granted') { toast('Mitteilungen wurden nicht erlaubt'); zeigeEinrichtung(); return; }
+            const reg = await navigator.serviceWorker.ready;
+            const alt = await reg.pushManager.getSubscription();
+            if (alt) await alt.unsubscribe();
+            await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: schluesselBytes(await DB.einst('vapid')) });
+            await DB.setzeEinst('aboGeaendert', null);
+            toast('Registriert');
+        } catch (err) {
+            alert(`Registrierung fehlgeschlagen: ${err.message}`);
+        }
+        zeigeEinrichtung();
+    };
+    if ($('#e-kopieren')) {
+        $('#e-kopieren').onclick = async () => {
+            try { await navigator.clipboard.writeText(code); toast('Kopiert'); } catch (err) { $('#e-code').select(); toast('Bitte markieren und kopieren'); }
+        };
+        $('#e-teilen').onclick = () => {
+            if (navigator.share) navigator.share({ title: 'Geräte-Code FF Reken', text: code }).catch(() => {});
+            else toast('Teilen wird nicht unterstützt – bitte kopieren');
+        };
+    }
+    $('#e-name').oninput = (ev) => DB.setzeEinst('geraetename', ev.target.value);
+    $('#e-aufb').onchange = (ev) => DB.setzeEinst('aufbewahrungTage', Number(ev.target.value));
+    $('#e-beispiel').onclick = async () => {
+        const r = await uebernimmEinsatz(beispiel());
+        await ladeListe();
+        location.hash = `#/e/${encodeURIComponent(r.id)}/uebersicht`;
+    };
+    $('#e-import').onchange = async (ev) => {
+        const f = ev.target.files[0];
+        if (!f) return;
+        try {
+            const d = JSON.parse(await f.text());
+            if (d.format !== 'ff-reken-einsatz' || !d.einsatz || !d.einsatz.id) throw new Error('Keine Einsatz-Sicherung');
+            if (await DB.hole(d.einsatz.id) && !confirm('Diesen Einsatz gibt es schon. Überschreiben?')) return;
+            await DB.speichere(d.einsatz);
+            await ladeListe();
+            location.hash = `#/e/${encodeURIComponent(d.einsatz.id)}/uebersicht`;
+        } catch (err) { alert(`Datei konnte nicht eingelesen werden: ${err.message}`); }
+    };
+}
+
+function beispiel() {
+    const jetzt = Date.now();
+    return {
+        v: 1, t: 1, id: `beispiel-${jetzt}`, ts: jetzt, sw: 'Feuer BMA', dt: `${datum(jetzt)} ${uhr(jetzt)} Uhr`, enr: '1.2026.99999',
+        adr: 'Musterweg, 1, 48734, Reken, Groß Reken', ot: 'Groß Reken', obj: 'Musterhof', so: 'Musterhof (Beispiel)',
+        soap: 'Ansprechpartner: Hausmeister Beispiel 0000 000000', bma: 'BMA Nummer: 0000', lat: '51.8297', lon: '7.0497',
+        aao: 'HLF, TM32, TLF4000, ELW, LF20, GW-L (1/5)', txt: 'BEISPIEL – Brandmeldeanlage ausgelöst, Melder 2. OG',
+        einh: 'REK01 Zugalarm', lw: 'Löschwasserversorgung: Beispiel-Hydrant vor dem Gebäude', anf: 'Anfahrtsweg: Zufahrt über den Hof',
+        br: 'Bereitstellungsraum: Parkplatz gegenüber', hw: 'Hinweis: Beispiel-Hinweis Baustelle', rm: 'Komme: 12 | Komme nicht: 3 | Offen: 20',
+    };
+}
+
+// ---------- Start ----------
+async function aufraeumen() {
+    const tage = Number(await DB.einst('aufbewahrungTage')) || 0;
+    if (!tage) return;
+    const grenze = Date.now() - tage * 24 * 60 * 60 * 1000;
+    for (const e of await DB.alle()) if (e.angelegt < grenze) await DB.loesche(e.id);
+}
+
+async function start() {
+    if ('serviceWorker' in navigator) {
+        try {
+            const reg = await navigator.serviceWorker.register('sw.js');
+            reg.addEventListener('updatefound', () => {
+                const neu = reg.installing;
+                neu && neu.addEventListener('statechange', () => {
+                    if (neu.state === 'installed' && navigator.serviceWorker.controller) {
+                        $('#hinweis-oben').innerHTML = '<div class="info">Neue Version verfügbar. <button class="knopf klein" id="update">Jetzt laden</button></div>';
+                        $('#update').onclick = () => neu.postMessage('update');
+                    }
+                });
+            });
+            let neuGeladen = false;
+            navigator.serviceWorker.addEventListener('controllerchange', () => { if (!neuGeladen) { neuGeladen = true; location.reload(); } });
+            navigator.serviceWorker.addEventListener('message', (ev) => {
+                if (ev.data && ev.data.typ === 'oeffne' && ev.data.id) location.hash = `#/e/${encodeURIComponent(ev.data.id)}/uebersicht`;
+            });
+        } catch (err) { console.warn('Service Worker:', err); }
+    }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    try {
+        new BroadcastChannel('ffr').onmessage = async (ev) => {
+            if (!ev.data || ev.data.typ !== 'einsatz') return;
+            await ladeListe();
+            if (aktuell && aktuell.id === ev.data.id) {
+                aktuell = await DB.hole(ev.data.id);
+                const tab = location.hash.split('/')[3] || 'uebersicht';
+                if (tab === 'uebersicht') route(); else toast('Einsatzdaten wurden aktualisiert');
+            } else {
+                toast('Neuer Einsatz eingegangen');
+            }
+        };
+    } catch (err) { /* ältere Geräte */ }
+    // beim Zurückkehren in die App Liste auffrischen (Push kam, während die App im Hintergrund war)
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) ladeListe(); });
+    await aufraeumen().catch(() => {});
+    await ladeListe();
+    window.addEventListener('hashchange', route);
+    route();
+}
+
+start();

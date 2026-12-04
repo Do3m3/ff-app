@@ -1,0 +1,164 @@
+/*
+ * Taktisches Arbeitsblatt Führungsstufe A + B (nach IdF NRW, Münster 2020) als Eingabeformular.
+ * Feldtypen: text, area, zahl, zeit, check, wahl (eine Option), mehr (mehrere Optionen), tabelle
+ * "vor": Vorbelegung aus den Alarmdaten (nur solange das Feld noch leer ist)
+ */
+'use strict';
+
+const BLATT = [
+    {
+        id: 'kopf', titel: 'Kopfdaten', felder: [
+            { k: 'einsatzort', l: 'Einsatzort', t: 'text', vor: (a) => [a.so || a.obj, a.adr].filter((x) => x).join(', ') },
+            { k: 'meldender', l: 'Meldender', t: 'text' },
+            { k: 'objektnummer', l: 'Objektnummer', t: 'text', vor: (a) => (a.bma || '').replace(/^BMA Nummer:\s*/, '') },
+            { k: 'dtg', l: 'Datum-Uhrzeit-Gruppe', t: 'text', vor: (a, e) => dtg(e.angelegt) },
+            { k: 'stichwort', l: 'Einsatzstichwort', t: 'text', vor: (a) => a.sw || '' },
+            { k: 'leitstelle', l: 'Leitstelle', t: 'text' },
+            { k: 'ansprechpartner', l: 'Weitere Ansprechpartner', t: 'area', vor: (a) => [a.soap, a.lwap].filter((x) => x).join('\n') },
+            { k: 'funktion', l: 'Eigene Funktion', t: 'wahl', opt: ['GF', 'ZF', 'VF', 'EL'] },
+            { k: 'el', l: 'Einsatzleiter (EL)', t: 'text' },
+            { k: 'eal', l: 'Einsatzabschnittsleiter (EAL)', t: 'text' },
+            { k: 'ual', l: 'Unterabschnittsleiter (UAL)', t: 'text' },
+            { k: 'br', l: 'Bereitstellungsraum (BR)', t: 'text', vor: (a) => (a.br || '').replace(/Bereitstellungsraum:\s*/g, '') },
+        ],
+    },
+    {
+        id: 'lage', titel: 'Lage und Führung', felder: [
+            { k: 'werwas', l: 'Wer / Was?', t: 'area' },
+            { k: 'wo', l: 'Wo? (bedrohtes Objekt / Subjekt)', t: 'area' },
+            { k: 'lagebild', l: 'Lagebild (Ordnung des Raumes, Einsatzkräfte)', t: 'area' },
+            {
+                k: 'abschnitte', l: 'Aufträge / Führer', t: 'tabelle', spalten: [
+                    { k: 'abschnitt', l: 'Abschnitt / Einheit' }, { k: 'fuehrer', l: 'Führer' }, { k: 'auftrag', l: 'Auftrag' },
+                    { k: 'art', l: 'Art', opt: ['', 'MR', 'BB', 'TH', 'LZ'] },
+                ],
+            },
+            { k: 'eigenelage', l: 'Eigene Lage / Nachforderung', t: 'area' },
+            { k: 'rd_nef', l: 'NEF (Anzahl)', t: 'zahl', halb: true },
+            { k: 'rd_rtw', l: 'RTW (Anzahl)', t: 'zahl', halb: true },
+            { k: 'rd_ktw', l: 'KTW (Anzahl)', t: 'zahl', halb: true },
+            { k: 'rd_sonder', l: 'Sonderfahrzeug Rettungsdienst', t: 'text', halb: true },
+        ],
+    },
+    {
+        id: 'bma', titel: 'Brandmeldeanlage / Sonstiges', felder: [
+            { k: 'bma_haken', l: 'Abgearbeitet', t: 'mehr', opt: ['BMZ zurückgestellt', 'Eintrag Betriebsbuch', 'Gebäude verschlossen', 'FSD verschlossen', 'Brandfallsteuerung ab', 'Löschanlage ausgelöst'] },
+            { k: 'bma_zugang', l: 'Zugang zum Gebäude', t: 'text' },
+            { k: 'bma_fbf', l: 'Feuerwehrbedienfeld', t: 'text', halb: true },
+            { k: 'bma_fsd', l: 'FSD / FSE', t: 'text', halb: true },
+            { k: 'bma_fat', l: 'Feuerwehranzeigetableau', t: 'text', halb: true },
+            { k: 'bma_melder', l: 'Linie / Melder', t: 'text', halb: true },
+            { k: 'bma_loeschmittel', l: 'Löschmittel (Info aus Feuerwehrplan)', t: 'text' },
+            { k: 'bma_bem', l: 'Bemerkungen', t: 'area' },
+        ],
+    },
+    {
+        id: 'wetter', titel: 'Wetterdaten', felder: [
+            { k: 'w_witterung', l: 'Witterung', t: 'mehr', opt: ['wolkenlos', 'bewölkt', 'Schauer', 'Regen', 'Gewitter', 'Schnee', 'Nebel'] },
+            { k: 'w_prognose', l: 'Prognose', t: 'text' },
+            { k: 'w_niederschlag', l: 'Niederschlag (l/m²)', t: 'zahl', halb: true },
+            { k: 'w_bewoelkung', l: 'Bewölkung (x/8)', t: 'zahl', halb: true },
+            { k: 'w_sicht', l: 'Sicht (km)', t: 'zahl', halb: true },
+            { k: 'w_druck', l: 'Luftdruck (mbar)', t: 'zahl', halb: true },
+            { k: 'w_temp', l: 'Lufttemperatur (°C)', t: 'zahl', halb: true },
+            { k: 'w_bft', l: 'Windstärke (bft)', t: 'zahl', halb: true },
+            { k: 'w_kmh', l: 'Windgeschwindigkeit (km/h)', t: 'zahl', halb: true },
+            { k: 'w_richtung', l: 'Windrichtung (aus)', t: 'wahl', opt: ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'] },
+            { k: 'w_standort', l: 'Standort (UTM)', t: 'text', vor: (a) => utmText(a.lat, a.lon) },
+            { k: 'w_dtg', l: 'Datum-Uhrzeit', t: 'zeit' },
+        ],
+    },
+    {
+        id: 'manv', titel: 'Rettungsdienst / MANV', felder: [
+            { k: 'm_erste', l: 'Erste Maßnahmen', t: 'mehr', opt: ['Rückmeldung auf Sicht', 'Auslösung MANV'] },
+            { k: 'm_verletzte', l: 'Verletzte (Anzahl)', t: 'zahl', halb: true, hinweis: (w) => (w > 0 ? `Patientenablage: ca. ${String(Math.ceil(w * 7.5))} m² (7,5 m² je Patient)` : '') },
+            { k: 'm_betroffene', l: 'Betroffene (Anzahl)', t: 'zahl', halb: true },
+            { k: 'm_verl_haken', l: 'Verletzte', t: 'mehr', opt: ['Patientenablage festlegen', 'Patientenanhängetaschen', '(Vor-)Sichtung', 'Transportorganisation', 'Krankenhausalarm'] },
+            { k: 'm_betr_haken', l: 'Betroffene', t: 'mehr', opt: ['Betreuungsplatz', 'Unterbringung', 'Nachforderung', 'Transport'] },
+            { k: 'm_pa1', l: 'Patientenablage 1 (Ort)', t: 'text', halb: true },
+            { k: 'm_pa2', l: 'Patientenablage 2 (Ort)', t: 'text', halb: true },
+            { k: 'm_gasse', l: 'Transportgasse (Breite > 4,0 m)', t: 'text', halb: true },
+            { k: 'm_bhp', l: 'Behandlungsplatz', t: 'text', halb: true },
+            { k: 'm_lna', l: 'LNA', t: 'text', halb: true },
+            { k: 'm_orgl', l: 'OrgL', t: 'text', halb: true },
+            { k: 'm_bhpb', l: 'BHP-B 50 NRW', t: 'text', halb: true },
+            { k: 'm_gesamt', l: 'Einsatzkräfte gesamt', t: 'zahl', halb: true },
+            { k: 'm_logistik', l: 'Transport / Logistik (Fahrzeuge, Stellplätze, AB-MANV)', t: 'area' },
+            { k: 'm_br', l: 'Bereitstellungsraum', t: 'text', halb: true },
+            { k: 'm_rmhp', l: 'Rettungsmittelhalteplatz', t: 'text', halb: true },
+        ],
+    },
+    {
+        id: 'gefahrgut', titel: 'Gefahrgut', felder: [
+            { k: 'g_gefahrnr', l: 'Gefahrnummer', t: 'text', halb: true },
+            { k: 'g_un', l: 'UN-Nummer', t: 'text', halb: true, vor: (a) => ((a.gg || '').match(/UN (\d{4})/g) || []).map((x) => x.slice(3)).join(', ') },
+            { k: 'g_stoff', l: 'Stoffname', t: 'text', vor: (a) => ((a.gg || '').match(/\(([^)]+)\)/g) || []).map((x) => x.slice(1, -1)).join(', ') },
+            { k: 'g_gefahren', l: 'Gefahren', t: 'area' },
+            { k: 'g_hazchem', l: 'HazChem-Code', t: 'text', halb: true },
+            { k: 'g_diamant', l: 'Gefahrendiamant (Gesundheit / Brand / Reaktion / Sonderfeld)', t: 'text', halb: true },
+            { k: 'g_wind', l: 'Windrichtung', t: 'wahl', opt: ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'] },
+            { k: 'g_topo', l: 'Topografie', t: 'text' },
+            { k: 'g_haken', l: 'Maßnahmen', t: 'mehr', opt: ['Menschenrettung', 'Körperschutz', 'Spezialkräfte', 'Notdekon', 'Absperren', 'Ladevolumen anfordern'] },
+            { k: 'g_leck_ort', l: 'Leckage: Ort', t: 'text', halb: true },
+            { k: 'g_leck_zustand', l: 'Aggregatzustand', t: 'wahl', opt: ['fest', 'flüssig', 'gasförmig'] },
+            { k: 'g_dichte', l: 'Dichte', t: 'text', halb: true },
+            { k: 'g_ex', l: 'Ex-Bereich', t: 'text', halb: true },
+            { k: 'g_flammpunkt', l: 'Flammpunkt', t: 'text', halb: true },
+            { k: 'g_menge', l: 'Austrittsmenge pro Zeiteinheit', t: 'text', halb: true },
+            { k: 'g_massnahmen', l: 'Weitere Maßnahmen', t: 'area' },
+        ],
+    },
+    {
+        id: 'dekon', titel: 'Dekon / Radioaktivität', felder: [
+            { k: 'r_kategorie', l: 'Kategorie', t: 'wahl', opt: ['I', 'II', 'III'] },
+            { k: 'r_tkz', l: 'Transportkennzahl (µSv/h × 10)', t: 'text', halb: true },
+            { k: 'r_gefahrbereich', l: 'Gefahrenbereich (25 µSv/h)', t: 'text', halb: true },
+            { k: 'r_aktivitaet', l: 'Aktivität (Becquerel)', t: 'text', halb: true },
+            { k: 'r_nuklid', l: 'Radionuklid', t: 'text', halb: true },
+            { k: 'r_strahlenart', l: 'Strahlenart', t: 'text', halb: true },
+            { k: 'r_zustand', l: 'Aggregatzustand', t: 'text', halb: true },
+            { k: 'r_inhalt', l: 'Inhalt', t: 'text', halb: true },
+            { k: 'r_dauer', l: 'Max. Aufenthaltsdauer', t: 'text', halb: true },
+            { k: 'r_massnahmen', l: 'Maßnahmen', t: 'mehr', opt: ['Absperren', 'Menschenrettung', 'Spezialkräfte anfordern', 'Körperschutz'] },
+            { k: 'd_ausstattung', l: 'Dekon-Ausstattung', t: 'mehr', opt: ['Kennzeichnung / Trassierung', 'Geräteablage', 'Beleuchtung', 'Auffangbehälter', 'Reinigung', 'Kontaminationsnachweis', 'Wasserversorgung', 'Ersatzkleidung', 'Sanitätsmodul', 'Notfallkoffer', 'Dokumentation', 'Krankentrage', 'Decke'] },
+            { k: 'd_stoff', l: 'Stoffinformation (Stoffname, Körperschutz)', t: 'text' },
+            { k: 'd_staffel', l: 'Dekonstaffel', t: 'text', halb: true },
+            { k: 'd_bereit', l: 'Einsatzbereitschaft', t: 'zeit' },
+            { k: 'd_zonen', l: 'Schwarzbereich / Weißbereich', t: 'area' },
+        ],
+    },
+    {
+        id: 'abschluss', titel: 'Abschluss des Einsatzes', felder: [
+            { k: 'ende', l: 'Einsatzende', t: 'zeit' },
+            { k: 'uebergabe', l: 'Übergabe an', t: 'text' },
+            { k: 'abschluss_bem', l: 'Bemerkungen', t: 'area' },
+        ],
+    },
+];
+
+const MONATE = ['jan', 'feb', 'mär', 'apr', 'mai', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dez'];
+
+/** Datum-Uhrzeit-Gruppe, z. B. 041452dez26 */
+function dtg(ms) {
+    const d = new Date(ms || Date.now());
+    const z = (n) => String(n).padStart(2, '0');
+    return `${z(d.getDate())}${z(d.getHours())}${z(d.getMinutes())}${MONATE[d.getMonth()]}${String(d.getFullYear()).slice(2)}`;
+}
+
+/** UTM (WGS84) aus Breite/Länge, z. B. "32U 382345 5742210" */
+function utmText(lat, lon) {
+    lat = parseFloat(lat); lon = parseFloat(lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -80 || lat > 84) return '';
+    const zone = Math.floor((lon + 180) / 6) + 1;
+    const a = 6378137, f = 1 / 298.257223563, k0 = 0.9996;
+    const e2 = f * (2 - f), ep2 = e2 / (1 - e2);
+    const phi = lat * Math.PI / 180, lam = lon * Math.PI / 180, lam0 = ((zone - 1) * 6 - 180 + 3) * Math.PI / 180;
+    const N = a / Math.sqrt(1 - e2 * Math.sin(phi) ** 2), T = Math.tan(phi) ** 2, C = ep2 * Math.cos(phi) ** 2, A = Math.cos(phi) * (lam - lam0);
+    const M = a * ((1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256) * phi - (3 * e2 / 8 + 3 * e2 ** 2 / 32 + 45 * e2 ** 3 / 1024) * Math.sin(2 * phi)
+        + (15 * e2 ** 2 / 256 + 45 * e2 ** 3 / 1024) * Math.sin(4 * phi) - (35 * e2 ** 3 / 3072) * Math.sin(6 * phi));
+    const E = k0 * N * (A + (1 - T + C) * A ** 3 / 6 + (5 - 18 * T + T ** 2 + 72 * C - 58 * ep2) * A ** 5 / 120) + 500000;
+    let Nn = k0 * (M + N * Math.tan(phi) * (A ** 2 / 2 + (5 - T + 9 * C + 4 * C ** 2) * A ** 4 / 24 + (61 - 58 * T + T ** 2 + 600 * C - 330 * ep2) * A ** 6 / 720));
+    if (lat < 0) Nn += 10000000;
+    const band = 'CDEFGHJKLMNPQRSTUVWX'[Math.min(19, Math.floor((lat + 80) / 8))];
+    return `${zone}${band} ${Math.round(E)} ${Math.round(Nn)}`;
+}

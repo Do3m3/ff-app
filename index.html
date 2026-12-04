@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#b71c1c">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Einsatz">
+    <meta name="format-detection" content="telephone=no">
+    <title>FF Reken Einsatz</title>
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <link rel="icon" href="icon-192.png">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="anonymous">
+    <link rel="stylesheet" href="app.css">
+</head>
+<body>
+    <div id="app">
+        <aside id="seite">
+            <header class="leiste">
+                <h1>Einsätze</h1>
+                <div class="aktionen">
+                    <a class="knopf klein" href="#/neu" aria-label="Einsatz von Hand anlegen">+ Neu</a>
+                    <a class="knopf klein zweit" href="#/einrichtung" aria-label="Einrichtung">Einrichtung</a>
+                </div>
+            </header>
+            <div id="hinweis-oben"></div>
+            <nav id="liste" aria-label="Einsatzliste"></nav>
+        </aside>
+        <main id="haupt"></main>
+    </div>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin="anonymous"></script>
+    <script src="db.js"></script>
+    <script src="blatt.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>

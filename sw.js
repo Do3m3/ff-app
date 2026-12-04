@@ -1,0 +1,118 @@
+/* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
+'use strict';
+
+const VERSION = 'ffr-2026-12-04-1';
+const APP = [
+    './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './manifest.webmanifest',
+    './icon-192.png', './icon-512.png', './apple-touch-icon.png',
+];
+const FREMD = [
+    'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
+    'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
+    'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js',
+];
+const KACHELN = 'ffr-kacheln';
+const MAX_KACHELN = 3000;
+
+importScripts('./db.js');
+
+self.addEventListener('install', (event) => {
+    event.waitUntil((async () => {
+        const c = await caches.open(VERSION);
+        await c.addAll(APP);
+        // Bibliotheken: Fehler hier verhindern die Installation nicht (z. B. erster Start ohne Netz)
+        await Promise.all(FREMD.map((u) => c.add(new Request(u, { mode: 'cors' })).catch(() => {})));
+    })());
+});
+
+self.addEventListener('activate', (event) => {
+    event.waitUntil((async () => {
+        for (const k of await caches.keys()) if (k !== VERSION && k !== KACHELN) await caches.delete(k);
+        await self.clients.claim();
+    })());
+});
+
+self.addEventListener('message', (event) => {
+    if (event.data === 'update') self.skipWaiting();
+});
+
+async function kachel(req) {
+    const c = await caches.open(KACHELN);
+    const treffer = await c.match(req);
+    if (treffer) return treffer;
+    const r = await fetch(req);
+    if (r.ok) {
+        await c.put(req, r.clone());
+        const keys = await c.keys();
+        if (keys.length > MAX_KACHELN) for (const k of keys.slice(0, keys.length - MAX_KACHELN)) await c.delete(k);
+    }
+    return r;
+}
+
+self.addEventListener('fetch', (event) => {
+    const req = event.request;
+    if (req.method !== 'GET') return;
+    const url = new URL(req.url);
+    if (url.hostname === 'tile.openstreetmap.org') {
+        event.respondWith(kachel(req).catch(() => new Response('', { status: 504 })));
+        return;
+    }
+    // App und Bibliotheken: zuerst aus dem Speicher (funktioniert ohne Netz), sonst aus dem Netz
+    event.respondWith((async () => {
+        const c = await caches.open(VERSION);
+        const treffer = await c.match(req, { ignoreSearch: url.origin === self.location.origin });
+        if (treffer) return treffer;
+        try {
+            const r = await fetch(req);
+            if (r.ok && (url.origin === self.location.origin || url.hostname === 'cdn.jsdelivr.net')) c.put(req, r.clone());
+            return r;
+        } catch (e) {
+            if (req.mode === 'navigate') return (await c.match('./index.html')) || Response.error();
+            return Response.error();
+        }
+    })());
+});
+
+// ---------- Push: Einsatzdaten vom ioBroker-Adapter ----------
+self.addEventListener('push', (event) => {
+    event.waitUntil((async () => {
+        let n = null;
+        try {
+            if (event.data) n = await entpackeNachricht(await event.data.arrayBuffer());
+        } catch (e) {
+            n = null;
+        }
+        // iOS verlangt zu JEDER Push-Nachricht eine sichtbare Mitteilung
+        if (!n) {
+            await self.registration.showNotification('FF Reken', { body: 'Nachricht empfangen, konnte aber nicht gelesen werden.' });
+            return;
+        }
+        const r = await uebernimmEinsatz(n);
+        const titel = `${n.t === 1 ? 'TEST: ' : ''}${r.erhoeht ? 'Erhöhung: ' : ''}${n.sw || 'Einsatz'}`;
+        const text = [n.so || n.obj || '', n.adr || '', n.aao ? `AAO: ${n.aao}` : ''].filter((x) => x).join('\n');
+        await self.registration.showNotification(titel, { body: text, tag: r.id, data: { id: r.id } });
+        try { new BroadcastChannel('ffr').postMessage({ typ: 'einsatz', id: r.id }); } catch (e) { /* App nicht offen */ }
+    })());
+});
+
+self.addEventListener('notificationclick', (event) => {
+    event.notification.close();
+    const id = event.notification.data && event.notification.data.id;
+    const ziel = new URL(`./#/e/${encodeURIComponent(id || '')}/uebersicht`, self.registration.scope).href;
+    event.waitUntil((async () => {
+        const fenster = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (const f of fenster) {
+            if ('focus' in f) {
+                await f.focus();
+                f.postMessage({ typ: 'oeffne', id });
+                return;
+            }
+        }
+        await self.clients.openWindow(ziel);
+    })());
+});
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+    // Das Gerät hat einen neuen Geräte-Code bekommen: Hinweis in der App anzeigen
+    event.waitUntil(DB.setzeEinst('aboGeaendert', Date.now()));
+});
