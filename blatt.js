@@ -34,6 +34,7 @@ const BLATT = [
                 ],
             },
             { k: 'eigenelage', l: 'Eigene Lage / Nachforderung', t: 'area' },
+            { k: 'staerke', l: 'Kräfteübersicht (Stärke)', t: 'text', halb: true, ph: 'z. B. 0 / 1 / 2 / 15 = 18' },
             { k: 'rd_nef', l: 'NEF (Anzahl)', t: 'zahl', halb: true },
             { k: 'rd_rtw', l: 'RTW (Anzahl)', t: 'zahl', halb: true },
             { k: 'rd_ktw', l: 'KTW (Anzahl)', t: 'zahl', halb: true },

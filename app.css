@@ -32,6 +32,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body {
     font: 16px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
@@ -368,3 +369,21 @@ table.tab input { min-height: 40px; }
 .mt { margin-top: 12px; }
 .reihe { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .klein-text { font-size: 13px; color: var(--text2); }
+
+/* Kartenauswahl */
+.kartenwahl {
+    position: absolute; z-index: 800; top: 12px; right: 12px; width: auto; min-height: 40px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .2);
+}
+.kt span { cursor: grab; }
+
+/* Arbeitsblatt zum Zeichnen */
+.zb { margin-top: 12px; }
+.zb-werkzeuge { margin-bottom: 6px; }
+.zb-seite + .zb-seite { margin-top: 16px; }
+.zb-flaeche {
+    position: relative; width: 100%; background: #fff; border: 1px solid var(--linie); border-radius: 6px; overflow: hidden;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.zb-flaeche img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.zb-flaeche canvas { position: absolute; inset: 0; width: 100%; height: 100%; }

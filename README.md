@@ -50,6 +50,30 @@ Beim ersten Öffnen braucht die App einmal Internet, um Karten- und PDF-Biblioth
 
 Eine Stichworterhöhung aktualisiert die Alarmdaten. Karte, Ablauf und Arbeitsblatt bleiben erhalten.
 
+### Karte
+
+- Kartenauswahl oben rechts: Straße (OpenStreetMap), Amtlich (basemap.de), Luftbild NRW (Geobasis NRW), Topografisch.
+- **Verschieben:** Der Finger bewegt die Karte, der Apple Pencil zeichnet. Beschriftungen mit dem Finger ziehen, antippen zum Ändern oder Löschen.
+- **Zeichnen:** Finger und Stift zeichnen.
+- **Beschriften:** Text wählen und auf die Karte tippen.
+- **Radierer:** Strich oder Beschriftung antippen, dann wird sie gelöscht.
+- Offline zeigt die Karte nur Ausschnitte, die vorher schon einmal geladen waren.
+
+### Arbeitsblatt zum Zeichnen
+
+- Die zwei Seiten des Taktischen Arbeitsblatts einmal als Bilder einlesen: **Einrichtung → Vorlage Arbeitsblatt**.
+- Die Vorlage liegt nur auf dem iPad und nicht im Repository, denn das Blatt ist urheberrechtlich geschützt (© IdF NRW).
+- Danach unter **Arbeitsblatt** ganz unten mit dem Apple Pencil schreiben und zeichnen.
+- Beschriebene Seiten erscheinen im PDF-Bericht.
+
+### Mehrere iPads
+
+- Unter **Einrichtung → Rolle** ein iPad als **Führungs-iPad (ELW)** festlegen, alle anderen als **Weiteres iPad**.
+- Weitere iPads schicken ihren Stand über **Export → Stand senden (AirDrop)**.
+- Auf dem Führungs-iPad unter **Export → Stand eines anderen iPads übernehmen** die Datei wählen.
+- Neue Einträge, Kräfte, Kartenelemente, Zeichnungen und leere Felder werden ergänzt. Nichts wird überschrieben.
+- Abweichende Angaben erscheinen als Notiz im Führungsvorgang.
+
 ## Datenschutz
 
 - Einsatzdaten enthalten personenbezogene Angaben. Sie liegen nur im Speicher der App auf dem iPad.

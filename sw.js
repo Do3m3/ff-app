@@ -1,7 +1,7 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-04-1';
+const VERSION = 'ffr-2026-12-05-1';
 const APP = [
     './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './manifest.webmanifest',
     './icon-192.png', './icon-512.png', './apple-touch-icon.png',
@@ -13,6 +13,7 @@ const FREMD = [
 ];
 const KACHELN = 'ffr-kacheln';
 const MAX_KACHELN = 3000;
+const KACHEL_HOSTS = ['tile.openstreetmap.org', 'sgx.geodatenzentrum.de', 'www.wms.nrw.de', 'tile.opentopomap.org', 'a.tile.opentopomap.org'];
 
 importScripts('./db.js');
 
@@ -53,7 +54,7 @@ self.addEventListener('fetch', (event) => {
     const req = event.request;
     if (req.method !== 'GET') return;
     const url = new URL(req.url);
-    if (url.hostname === 'tile.openstreetmap.org') {
+    if (KACHEL_HOSTS.includes(url.hostname)) {
         event.respondWith(kachel(req).catch(() => new Response('', { status: 504 })));
         return;
     }

@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const ARTEN = ['Führung', 'Organisation / Kommunikation', 'Rückmeldung / Notiz', 'Maßnahme'];
@@ -207,18 +207,45 @@ function uebersicht(e, el) {
 }
 
 // ---------- Karte mit Zeichnen ----------
+const KARTEN = {
+    osm: { name: 'Straße (OSM)', url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', nativ: 19, cors: true, attr: '© OpenStreetMap-Mitwirkende' },
+    basemap: { name: 'Amtlich (basemap.de)', url: 'https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_farbe/default/GLOBAL_WEBMERCATOR/{z}/{y}/{x}.png', nativ: 18, attr: '© GeoBasis-DE / BKG (2026) CC BY 4.0' },
+    luftbild: { name: 'Luftbild NRW', wms: 'https://www.wms.nrw.de/geobasis/wms_nw_dop', layer: 'nw_dop_rgb', nativ: 20, attr: '© Geobasis NRW (dl-de/zero-2-0)' },
+    topo: { name: 'Topografisch', url: 'https://a.tile.opentopomap.org/{z}/{x}/{y}.png', nativ: 17, attr: '© OpenStreetMap-Mitwirkende, SRTM | Darstellung © OpenTopoMap (CC-BY-SA)' },
+};
+
+/** Adresse einer Kachel (z/x/y) für die gewählte Karte – auch für WMS (Luftbild) */
+function kachelUrl(k, z, x, y) {
+    if (k.wms) {
+        const R = 20037508.342789244, g = (2 * R) / 2 ** z;
+        const x0 = -R + x * g, y1 = R - y * g;
+        return `${k.wms}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=${k.layer}&STYLES=&CRS=EPSG:3857&BBOX=${x0},${y1 - g},${x0 + g},${y1}&WIDTH=256&HEIGHT=256&FORMAT=image/jpeg`;
+    }
+    return k.url.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+}
+
+function kartenEbene(k) {
+    const opt = { maxZoom: 20, maxNativeZoom: k.nativ, attribution: k.attr };
+    if (k.cors) opt.crossOrigin = true;
+    if (k.wms) return L.tileLayer.wms(k.wms, { ...opt, layers: k.layer, format: 'image/jpeg', version: '1.3.0', transparent: false });
+    return L.tileLayer(k.url, opt);
+}
+
 function karteTab(e, el) {
     const a = e.alarm || {};
     el.style.padding = '0';
     el.style.maxWidth = 'none';
     const texte = [...new Set([...aaoListe(a.aao), ...KARTEN_TEXTE])];
+    const ebeneId = (e.karte && e.karte.layer && KARTEN[e.karte.layer]) ? e.karte.layer : 'osm';
     el.innerHTML = `<div class="karte-wrap">
         <div id="karte"></div>
         <div class="karte-hinweis" id="karte-hinweis" hidden></div>
+        <select id="kartenwahl" class="kartenwahl" aria-label="Kartenart">${Object.entries(KARTEN).map(([id, k]) => `<option value="${id}" ${id === ebeneId ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}</select>
         <div class="werkzeuge" id="werkzeuge">
             <button class="chip an" data-modus="ansehen">Verschieben</button>
             <button class="chip" data-modus="stift">Zeichnen</button>
             <button class="chip" data-modus="text">Beschriften</button>
+            <button class="chip" data-modus="radierer">Radierer</button>
             <span class="trenner"></span>
             ${FARBEN.map((f, i) => `<button class="farbe${i === 0 ? ' an' : ''}" data-farbe="${f}" style="background:${f}" aria-label="Farbe"></button>`).join('')}
             <button class="chip" data-breite="3">dünn</button><button class="chip an" data-breite="6">dick</button>
@@ -227,46 +254,80 @@ function karteTab(e, el) {
             <button class="chip" data-aktion="leeren">Alles löschen</button>
             <button class="chip" data-aktion="zentrieren">Einsatzort</button>
             <div class="chips" id="textwahl" hidden style="flex-basis:100%">${texte.map((t) => `<button class="chip" data-text="${esc(t)}">${esc(t)}</button>`).join('')}<button class="chip" data-text="">Eigener Text …</button></div>
+            <div class="klein-text" id="modus-hilfe" style="flex-basis:100%">Finger verschiebt die Karte, der Apple Pencil zeichnet. Beschriftungen lassen sich mit dem Finger verschieben, antippen zum Ändern oder Löschen.</div>
         </div>
     </div>`;
     if (!window.L) {
         $('#karte').innerHTML = '<div class="leerseite"><div><h2>Karte nicht verfügbar</h2><p>Die Kartenbibliothek konnte nicht geladen werden. Beim ersten Start wird einmal Internet gebraucht.</p></div></div>';
         $('#werkzeuge').hidden = true;
+        $('#kartenwahl').hidden = true;
         return;
     }
     const lat = parseFloat(a.lat), lon = parseFloat(a.lon);
     const hatOrt = Number.isFinite(lat) && Number.isFinite(lon);
     const mitte = hatOrt ? [lat, lon] : REKEN;
-    karte = L.map('karte', { zoomSnap: 1, tap: false, attributionControl: true }).setView(mitte, hatOrt ? 17 : 13);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19, crossOrigin: true, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende',
-    }).addTo(karte);
+    karte = L.map('karte', { zoomSnap: 1, tap: false, attributionControl: true, maxZoom: 20 }).setView(mitte, hatOrt ? 17 : 13);
+    let ebene = kartenEbene(KARTEN[ebeneId]).addTo(karte);
     if (hatOrt) {
         L.circleMarker(mitte, { radius: 11, color: '#fff', weight: 3, fillColor: '#d32f2f', fillOpacity: 1 }).addTo(karte)
             .bindTooltip('Einsatzstelle', { permanent: false });
     } else {
         const h = $('#karte-hinweis'); h.hidden = false; h.textContent = 'Keine Koordinaten im Alarm – Karte zeigt Reken';
     }
-    const ebene = L.layerGroup().addTo(karte);
-    let elemente = ((e.karte && e.karte.elemente) || []).slice();
+    const schicht = L.layerGroup().addTo(karte);
+    let elemente = ((e.karte && e.karte.elemente) || []).map((x) => (x.id ? x : { ...x, id: neueId() }));
     let modus = 'ansehen', farbe = FARBEN[0], breite = 6, textWahl = null;
-
-    const zeichneAlles = () => {
-        ebene.clearLayers();
-        for (const x of elemente) {
-            if (x.typ === 'linie') L.polyline(x.p, { color: x.f, weight: x.w, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(ebene);
-            if (x.typ === 'text') L.marker(x.p, { interactive: false, icon: L.divIcon({ className: 'kt', html: `<span style="color:${esc(x.f)};border-color:${esc(x.f)}">${esc(x.t)}</span>`, iconSize: null }) }).addTo(ebene);
-        }
+    const hilfe = {
+        ansehen: 'Finger verschiebt die Karte, der Apple Pencil zeichnet. Beschriftungen lassen sich mit dem Finger verschieben, antippen zum Ändern oder Löschen.',
+        stift: 'Finger und Stift zeichnen. Zum Verschieben der Karte auf „Verschieben“ wechseln.',
+        text: 'Text auswählen und auf die Karte tippen. Vorhandene Beschriftung antippen = ändern oder löschen.',
+        radierer: 'Strich oder Beschriftung antippen, um sie zu löschen.',
     };
-    const sichere = () => aendere((d) => { d.karte = { elemente }; return d; }, true);
+
+    const sichere = () => aendere((d) => { d.karte = { ...(d.karte || {}), elemente, layer: $('#kartenwahl') ? $('#kartenwahl').value : ebeneId }; return d; }, true);
+
+    const textAendern = (id) => {
+        const x = elemente.find((y) => y.id === id);
+        if (!x) return;
+        const neu = prompt('Beschriftung ändern (leer lassen = löschen):', x.t);
+        if (neu === null) return;
+        if (!neu.trim()) elemente = elemente.filter((y) => y.id !== id);
+        else x.t = neu.trim().slice(0, 40);
+        zeichneAlles(); sichere();
+    };
+
+    function zeichneAlles() {
+        schicht.clearLayers();
+        for (const x of elemente) {
+            if (x.typ === 'linie') L.polyline(x.p, { color: x.f, weight: x.w, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(schicht);
+            if (x.typ === 'text') {
+                const m = L.marker(x.p, {
+                    draggable: modus === 'ansehen', autoPan: true, keyboard: false,
+                    icon: L.divIcon({ className: 'kt', html: `<span data-el="${esc(x.id)}" style="color:${esc(x.f)};border-color:${esc(x.f)}">${esc(x.t)}</span>`, iconSize: null }),
+                }).addTo(schicht);
+                m.on('dragend', () => { const p = m.getLatLng(); x.p = [+p.lat.toFixed(7), +p.lng.toFixed(7)]; sichere(); });
+                m.on('click', () => { if (modus === 'ansehen') textAendern(x.id); });
+            }
+        }
+    }
     zeichneAlles();
 
     const setzeModus = (m) => {
         modus = m;
         $$('[data-modus]').forEach((b) => b.classList.toggle('an', b.dataset.modus === m));
         $('#textwahl').hidden = m !== 'text';
+        $('#modus-hilfe').textContent = hilfe[m];
         if (m === 'ansehen') { karte.dragging.enable(); karte.touchZoom.enable(); } else { karte.dragging.disable(); karte.touchZoom.disable(); }
+        zeichneAlles();
     };
+
+    $('#kartenwahl').addEventListener('change', (ev) => {
+        karte.removeLayer(ebene);
+        ebene = kartenEbene(KARTEN[ev.target.value]).addTo(karte);
+        ebene.bringToBack && ebene.bringToBack();
+        DB.setzeEinst('karteStandard', ev.target.value);
+        sichere();
+    });
 
     $('#werkzeuge').addEventListener('click', (ev) => {
         const b = ev.target.closest('button');
@@ -284,38 +345,67 @@ function karteTab(e, el) {
         if (b.dataset.aktion === 'zentrieren') karte.setView(mitte, hatOrt ? 17 : 13);
     });
 
+    // Abstand eines Bildschirmpunkts zu einem Strich (in Pixeln)
+    const abstand = (pt, x) => {
+        let min = Infinity;
+        const q = x.p.map((p) => karte.latLngToContainerPoint(L.latLng(p[0], p[1])));
+        for (let i = 0; i < q.length; i++) {
+            const a1 = q[i], a2 = q[Math.min(i + 1, q.length - 1)];
+            const dx = a2.x - a1.x, dy = a2.y - a1.y, l2 = dx * dx + dy * dy;
+            const t = l2 ? Math.max(0, Math.min(1, ((pt.x - a1.x) * dx + (pt.y - a1.y) * dy) / l2)) : 0;
+            min = Math.min(min, Math.hypot(pt.x - (a1.x + t * dx), pt.y - (a1.y + t * dy)));
+        }
+        return min;
+    };
+
     // Zeichnen: im Modus "Zeichnen" mit Finger oder Stift, im Modus "Verschieben" zeichnet der Apple Pencil trotzdem
     const box = karte.getContainer();
     let strich = null, linie = null, zeiger = null, rahmen = 0;
-    const punkt = (ev) => karte.containerPointToLatLng(L.point(ev.clientX - box.getBoundingClientRect().left, ev.clientY - box.getBoundingClientRect().top));
+    const cpunkt = (ev) => { const r = box.getBoundingClientRect(); return L.point(ev.clientX - r.left, ev.clientY - r.top); };
+    const punkt = (ev) => karte.containerPointToLatLng(cpunkt(ev));
     box.addEventListener('pointerdown', (ev) => {
         if (ev.target.closest('.leaflet-control')) return;
+        const label = ev.target.closest('[data-el]') || (ev.target.closest('.kt') && ev.target.closest('.kt').querySelector('[data-el]'));
+        if (modus === 'radierer') {
+            ev.stopPropagation(); ev.preventDefault();
+            let weg = label ? label.dataset.el : null;
+            if (!weg) {
+                const pt = cpunkt(ev);
+                let best = 16;
+                for (const x of elemente) if (x.typ === 'linie') { const d = abstand(pt, x); if (d < best) { best = d; weg = x.id; } }
+            }
+            if (weg) { elemente = elemente.filter((x) => x.id !== weg); zeichneAlles(); sichere(); }
+            return;
+        }
         if (modus === 'text') {
             ev.stopPropagation(); ev.preventDefault();
+            if (label) { textAendern(label.dataset.el); return; }
             let t = textWahl;
             if (t === null) { toast('Zuerst einen Text auswählen'); return; }
             if (t === '') t = prompt('Text für die Karte:') || '';
             t = t.trim();
             if (!t) return;
-            elemente.push({ typ: 'text', t: t.slice(0, 40), f: farbe, p: [punkt(ev).lat, punkt(ev).lng] });
+            const p = punkt(ev);
+            elemente.push({ id: neueId(), typ: 'text', t: t.slice(0, 40), f: farbe, p: [+p.lat.toFixed(7), +p.lng.toFixed(7)] });
             zeichneAlles(); sichere();
             return;
         }
         if (modus !== 'stift' && ev.pointerType !== 'pen') return;
+        if (modus === 'ansehen' && label) return; // Beschriftung mit dem Stift verschieben
         if (zeiger !== null) return;
         ev.stopPropagation(); ev.preventDefault();
         zeiger = ev.pointerId;
         box.setPointerCapture && box.setPointerCapture(ev.pointerId);
         const p = punkt(ev);
-        strich = { typ: 'linie', f: farbe, w: breite, p: [[p.lat, p.lng]] };
-        linie = L.polyline(strich.p, { color: farbe, weight: breite, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(ebene);
+        strich = { id: neueId(), typ: 'linie', f: farbe, w: breite, p: [[+p.lat.toFixed(7), +p.lng.toFixed(7)]] };
+        linie = L.polyline(strich.p, { color: farbe, weight: breite, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(schicht);
     }, true);
     box.addEventListener('pointermove', (ev) => {
         if (ev.pointerId !== zeiger || !strich) return;
         ev.stopPropagation(); ev.preventDefault();
         const p = punkt(ev);
         const letzter = strich.p[strich.p.length - 1];
-        const a1 = karte.latLngToContainerPoint(letzter), a2 = karte.latLngToContainerPoint(p);
+        const a1 = karte.latLngToContainerPoint(L.latLng(letzter[0], letzter[1])), a2 = karte.latLngToContainerPoint(p);
         if (a1.distanceTo(a2) < 2) return;
         strich.p.push([+p.lat.toFixed(7), +p.lng.toFixed(7)]);
         if (!rahmen) rahmen = requestAnimationFrame(() => { rahmen = 0; linie && linie.setLatLngs(strich.p); });
@@ -324,19 +414,23 @@ function karteTab(e, el) {
         if (ev.pointerId !== zeiger) return;
         ev.stopPropagation();
         zeiger = null;
-        if (strich && strich.p.length > 1) { elemente.push(strich); sichere(); } else if (linie) ebene.removeLayer(linie);
+        if (strich && strich.p.length > 1) { elemente.push(strich); sichere(); } else if (linie) schicht.removeLayer(linie);
         strich = null; linie = null;
         zeichneAlles();
     };
     box.addEventListener('pointerup', ende, true);
     box.addEventListener('pointercancel', ende, true);
-    // Leaflet hört zusätzlich auf touchstart/mousedown: beim Zeichnen, Beschriften und mit dem Apple Pencil nicht weitergeben,
-    // sonst verschiebt sich die Karte unter dem Stift
+    // Leaflet hört zusätzlich auf touchstart/mousedown: beim Zeichnen, Beschriften, Radieren und mit dem Apple Pencil nicht weitergeben,
+    // sonst verschiebt sich die Karte unter dem Stift. Ausnahme: Beschriftung im Modus "Verschieben" (zum Ziehen).
     box.addEventListener('touchstart', (ev) => {
         if (ev.target.closest('.leaflet-control')) return;
+        if (modus === 'ansehen' && ev.target.closest('.kt')) return;
         if (modus !== 'ansehen' || zeiger !== null || [...ev.changedTouches].some((t) => t.touchType === 'stylus')) ev.stopPropagation();
     }, { capture: true, passive: true });
-    box.addEventListener('mousedown', (ev) => { if (zeiger !== null || modus !== 'ansehen') ev.stopPropagation(); }, true);
+    box.addEventListener('mousedown', (ev) => {
+        if (modus === 'ansehen' && ev.target.closest('.kt')) return;
+        if (zeiger !== null || modus !== 'ansehen') ev.stopPropagation();
+    }, true);
 }
 
 // ---------- Ablauf: Kräfte und Führungsvorgang ----------
@@ -365,7 +459,7 @@ function ablauf(e, el) {
         </section>
         <section class="karte-box"><h3>Führungsvorgang</h3><div id="v-liste"></div></section>
         <section class="karte-box"><h3>Kräfte</h3><div id="k-liste"></div>
-            <div class="mit-knopf mt"><input id="k-neu" placeholder="Fahrzeug oder Einheit hinzufügen (z. B. RTW 1-83-1)"><button class="knopf zweit" id="k-add">Hinzufügen</button></div>
+            <div class="mit-knopf mt"><input id="k-neu" placeholder="Fahrzeug oder Einheit hinzufügen (z. B. REK-01-HLF20-1)"><button class="knopf zweit" id="k-add">Hinzufügen</button></div>
         </section>
         <section class="karte-box"><h3>Automatisches Protokoll</h3>
             ${(e.verlauf || []).map((v) => `<div class="fz"><span class="name">${uhr(v.zeit)}</span><span class="zeit">${esc(v.text)}</span></div>`).join('') || '<div class="klein-text">Leer</div>'}
@@ -486,7 +580,7 @@ function feldHtml(e, f) {
                 <div><button type="button" class="knopf zweit klein mt" data-tab-add="${f.k}">+ Zeile</button></div></div>`;
         }
         default:
-            return `<label class="feld${ganz}"><span>${esc(f.l)}</span><input id="${id}" data-k="${f.k}" value="${esc(w)}"></label>`;
+            return `<label class="feld${ganz}"><span>${esc(f.l)}</span><input id="${id}" data-k="${f.k}" value="${esc(w)}"${f.ph ? ` placeholder="${esc(f.ph)}"` : ''}></label>`;
     }
 }
 
@@ -505,6 +599,7 @@ function blattTab(e, el) {
             <div class="formular">${s.felder.map((f) => feldHtml(e, f)).join('')}</div>
         </details>`).join('')}`;
     $$('.zahl', el).forEach((z) => { if (!z.textContent) z.hidden = true; });
+    zeichenblatt(el).catch((err) => console.error(err));
 
     const feldDef = (k) => { for (const s of BLATT) for (const f of s.felder) if (f.k === k) return { s, f }; return {}; };
     const zaehle = (k) => {
@@ -576,8 +671,260 @@ function blattTab(e, el) {
     }, true);
 }
 
+// ---------- Arbeitsblatt zum Zeichnen (Vorlage + Apple Pencil) ----------
+const ZB_FARBEN = ['#111111', '#d32f2f', '#1565c0', '#2e7d32'];
+const ZB_STANDARD = 842 / 596; // A4 quer
+
+/** Zeichnet die Striche einer Seite auf ein Canvas (Koordinaten 0..1, Strichstärke bezogen auf 1000 px Breite) */
+function zbStriche(g, striche, b, h) {
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    for (const s of striche || []) {
+        if (!s.p || !s.p.length) continue;
+        g.strokeStyle = s.f; g.lineWidth = Math.max(0.6, s.w * b / 1000);
+        g.beginPath();
+        s.p.forEach((q, i) => { if (i) g.lineTo(q[0] * b, q[1] * h); else g.moveTo(q[0] * b, q[1] * h); });
+        if (s.p.length === 1) g.lineTo(s.p[0][0] * b + 0.1, s.p[0][1] * h);
+        g.stroke();
+    }
+}
+
+/** Seite als Bild (Vorlage + Zeichnung) für den PDF-Bericht */
+async function zbSeitenBild(vorlage, striche, breite = 2200) {
+    const ratio = vorlage ? vorlage.w / vorlage.h : ZB_STANDARD;
+    const c = document.createElement('canvas');
+    c.width = breite; c.height = Math.round(breite / ratio);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    if (vorlage) {
+        await new Promise((res) => { const img = new Image(); img.onload = () => { g.drawImage(img, 0, 0, c.width, c.height); res(); }; img.onerror = res; img.src = vorlage.src; });
+    }
+    zbStriche(g, striche, c.width, c.height);
+    return { bild: c.toDataURL('image/jpeg', 0.85), ratio };
+}
+
+async function zeichenblatt(el) {
+    const vorlage = (await DB.einst('vorlage')) || [];
+    const seiten = vorlage.length ? vorlage : [null, null];
+    const finger = (await DB.einst('zbFinger')) === true;
+    const sec = document.createElement('section');
+    sec.className = 'karte-box zb';
+    sec.innerHTML = `<h3>Arbeitsblatt zum Zeichnen</h3>
+        ${vorlage.length ? '' : '<div class="info" style="margin-bottom:10px">Noch keine Vorlage geladen. Unter <a href="#/einrichtung">Einrichtung</a> → „Vorlage Arbeitsblatt“ die Bilder des Taktischen Arbeitsblatts einlesen. Bis dahin ist die Fläche leer.</div>'}
+        <div class="reihe zb-werkzeuge">
+            ${ZB_FARBEN.map((f, i) => `<button class="farbe${i === 0 ? ' an' : ''}" data-zb-farbe="${f}" style="background:${f}" aria-label="Farbe"></button>`).join('')}
+            <button class="chip an" data-zb-breite="1.6">fein</button><button class="chip" data-zb-breite="4">dick</button>
+            <button class="chip" data-zb-radierer>Radierer</button>
+            <button class="chip" data-zb-zurueck>Rückgängig</button>
+            <button class="chip${finger ? ' an' : ''}" data-zb-finger>Mit Finger zeichnen</button>
+        </div>
+        <p class="klein-text">Mit dem Apple Pencil direkt auf das Blatt schreiben. Der Finger scrollt die Seite (außer „Mit Finger zeichnen“ ist an). Zum genauen Schreiben mit zwei Fingern hineinzoomen.</p>
+        ${seiten.map((v, i) => `<div class="zb-seite"><div class="zb-flaeche" data-seite="${i + 1}" style="aspect-ratio:${v ? v.w / v.h : ZB_STANDARD}">
+            ${v ? `<img src="${v.src}" alt="Arbeitsblatt Seite ${i + 1}" draggable="false">` : ''}<canvas></canvas></div>
+            <div class="reihe klein-text" style="justify-content:space-between"><span>Seite ${i + 1}</span><button class="mini" data-zb-leeren="${i + 1}">Seite leeren</button></div></div>`).join('')}`;
+    el.appendChild(sec);
+
+    let farbe = ZB_FARBEN[0], breite = 1.6, radierer = false, fingerAn = finger;
+    const verlaufStack = [];
+    const striche = () => (aktuell.zeichnung || {});
+    const sichere = (seite, liste) => {
+        aktuell.zeichnung = { ...(aktuell.zeichnung || {}), [seite]: liste };
+        return aendere((d) => { d.zeichnung = { ...(d.zeichnung || {}), [seite]: liste }; return d; }, true);
+    };
+
+    const flaechen = $$('.zb-flaeche', sec);
+    const zeichne = (fl) => {
+        const c = $('canvas', fl), r = fl.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+        if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
+        const g = c.getContext('2d');
+        g.clearRect(0, 0, c.width, c.height);
+        zbStriche(g, striche()[fl.dataset.seite], c.width, c.height);
+    };
+    const setzeTouch = () => flaechen.forEach((fl) => { fl.style.touchAction = fingerAn ? 'none' : 'pan-x pan-y pinch-zoom'; });
+    setzeTouch();
+    requestAnimationFrame(() => flaechen.forEach(zeichne));
+    $$('img', sec).forEach((img) => img.addEventListener('load', () => flaechen.forEach(zeichne)));
+    const beiGroesse = () => { if (sec.isConnected) flaechen.forEach(zeichne); else window.removeEventListener('resize', beiGroesse); };
+    window.addEventListener('resize', beiGroesse);
+
+    sec.addEventListener('click', async (ev) => {
+        const b = ev.target.closest('button');
+        if (!b) return;
+        if (b.dataset.zbFarbe) { farbe = b.dataset.zbFarbe; radierer = false; $$('[data-zb-farbe]', sec).forEach((x) => x.classList.toggle('an', x === b)); $('[data-zb-radierer]', sec).classList.remove('an'); }
+        if (b.dataset.zbBreite) { breite = Number(b.dataset.zbBreite); $$('[data-zb-breite]', sec).forEach((x) => x.classList.toggle('an', x === b)); }
+        if (b.hasAttribute('data-zb-radierer')) { radierer = !radierer; b.classList.toggle('an', radierer); }
+        if (b.hasAttribute('data-zb-finger')) { fingerAn = !fingerAn; b.classList.toggle('an', fingerAn); setzeTouch(); DB.setzeEinst('zbFinger', fingerAn); }
+        if (b.hasAttribute('data-zb-zurueck')) {
+            const letzter = verlaufStack.pop();
+            if (!letzter) { toast('Nichts zum Rückgängigmachen'); return; }
+            await sichere(letzter.seite, (striche()[letzter.seite] || []).filter((s) => s.id !== letzter.id));
+            flaechen.forEach(zeichne);
+        }
+        if (b.dataset.zbLeeren && confirm(`Alle Zeichnungen auf Seite ${b.dataset.zbLeeren} löschen?`)) {
+            await sichere(b.dataset.zbLeeren, []);
+            flaechen.forEach(zeichne);
+        }
+    });
+
+    for (const fl of flaechen) {
+        const seite = fl.dataset.seite;
+        let strich = null, zeiger = null;
+        const pos = (ev) => { const r = fl.getBoundingClientRect(); return [Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height))]; };
+        const darf = (ev) => ev.pointerType === 'pen' || ev.pointerType === 'mouse' || fingerAn;
+        fl.addEventListener('pointerdown', (ev) => {
+            if (!darf(ev) || zeiger !== null) return;
+            ev.preventDefault();
+            if (radierer) {
+                const [x, y] = pos(ev), r = fl.getBoundingClientRect();
+                const liste = striche()[seite] || [];
+                let best = 14, weg = null;
+                for (const s of liste) for (const q of s.p) {
+                    const d = Math.hypot((q[0] - x) * r.width, (q[1] - y) * r.height);
+                    if (d < best) { best = d; weg = s.id; }
+                }
+                if (weg) { sichere(seite, liste.filter((s) => s.id !== weg)).then(() => zeichne(fl)); }
+                return;
+            }
+            zeiger = ev.pointerId;
+            fl.setPointerCapture && fl.setPointerCapture(ev.pointerId);
+            strich = { id: neueId(), f: farbe, w: breite, p: [pos(ev)] };
+        });
+        fl.addEventListener('pointermove', (ev) => {
+            if (ev.pointerId !== zeiger || !strich) return;
+            ev.preventDefault();
+            const evs = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [ev];
+            const c = $('canvas', fl), g = c.getContext('2d');
+            g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = strich.f; g.lineWidth = Math.max(0.6, strich.w * c.width / 1000);
+            for (const e2 of (evs.length ? evs : [ev])) {
+                const p = pos(e2), l = strich.p[strich.p.length - 1];
+                if (Math.abs(p[0] - l[0]) * c.width < 1 && Math.abs(p[1] - l[1]) * c.height < 1) continue;
+                g.beginPath(); g.moveTo(l[0] * c.width, l[1] * c.height); g.lineTo(p[0] * c.width, p[1] * c.height); g.stroke();
+                strich.p.push(p);
+            }
+        });
+        const ende = (ev) => {
+            if (ev.pointerId !== zeiger) return;
+            zeiger = null;
+            if (!strich) return;
+            const s = { ...strich, p: strich.p.map((q) => [+q[0].toFixed(4), +q[1].toFixed(4)]) };
+            strich = null;
+            verlaufStack.push({ seite, id: s.id });
+            sichere(seite, [...(striche()[seite] || []), s]).then(() => zeichne(fl));
+        };
+        fl.addEventListener('pointerup', ende);
+        fl.addEventListener('pointercancel', ende);
+        // Apple Pencil soll nicht scrollen; im Fingermodus auch der Finger nicht
+        const stopp = (ev) => { if (fingerAn || [...ev.touches].some((t) => t.touchType === 'stylus')) ev.preventDefault(); };
+        fl.addEventListener('touchstart', stopp, { passive: false });
+        fl.addEventListener('touchmove', stopp, { passive: false });
+    }
+}
+
+/** Vorlage-Bilder einlesen (verkleinert auf max. 2400 px, als JPEG gespeichert) */
+async function leseVorlage(dateien) {
+    const liste = [...dateien].filter((f) => f.type.startsWith('image/')).sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true }));
+    const aus = [];
+    for (const f of liste) {
+        const url = URL.createObjectURL(f);
+        const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+        const s = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        aus.push({ src: c.toDataURL('image/jpeg', 0.88), w: c.width, h: c.height, name: f.name });
+        URL.revokeObjectURL(url);
+    }
+    return aus;
+}
+
+// ---------- Mehrere iPads: Stand senden und zusammenführen ----------
+async function sendeStand(e) {
+    const geraet = (await DB.einst('geraetename')) || 'iPad';
+    const d = new Blob([JSON.stringify({ format: 'ff-reken-einsatz', version: 1, geraet, gesendet: Date.now(), einsatz: e }, null, 1)], { type: 'application/json' });
+    const a = e.alarm || {};
+    await teileDatei(d, `Stand ${geraet} ${datum(Date.now())} ${uhr(Date.now()).replace(':', '-')} ${a.sw || ''}.json`.replace(/[^\wäöüÄÖÜß .-]/g, '').replace(/\s+/g, ' '));
+}
+
+/**
+ * Führt den Stand eines anderen iPads in den eigenen Einsatz zusammen. Nichts wird überschrieben:
+ * neue Einträge kommen dazu, leere Felder werden ergänzt, abweichende Werte als Notiz übernommen.
+ */
+function fuehreZusammen(ziel, q, von) {
+    const z = JSON.parse(JSON.stringify(ziel));
+    const zahl = { vorgang: 0, karte: 0, zeichnung: 0, kraefte: 0, felder: 0 };
+    const jetzt = Date.now();
+    // Führungsvorgang
+    const ids = new Set((z.vorgang || []).map((x) => x.id));
+    for (const v of q.vorgang || []) {
+        if (ids.has(v.id)) { const x = z.vorgang.find((y) => y.id === v.id); if (v.erledigt) x.erledigt = true; continue; }
+        z.vorgang = [...(z.vorgang || []), { ...v, text: `[${von}] ${v.text}` }]; zahl.vorgang++;
+    }
+    // Kräfte (gleicher Name = gleiches Fahrzeug, frühere Ankunft zählt)
+    z.kraefte = z.kraefte || [];
+    for (const k of q.kraefte || []) {
+        const x = z.kraefte.find((y) => y.name.trim().toLowerCase() === k.name.trim().toLowerCase());
+        if (!x) { z.kraefte.push(k); zahl.kraefte++; } else if (k.ankunft && (!x.ankunft || k.ankunft < x.ankunft)) { x.ankunft = k.ankunft; zahl.kraefte++; }
+    }
+    // Karte
+    const schluessel = (x) => x.id || JSON.stringify([x.typ, x.t, x.p]);
+    z.karte = z.karte || { elemente: [] };
+    const kIds = new Set((z.karte.elemente || []).map(schluessel));
+    for (const x of ((q.karte && q.karte.elemente) || [])) if (!kIds.has(schluessel(x))) { z.karte.elemente = [...(z.karte.elemente || []), x]; zahl.karte++; }
+    // Zeichenblatt
+    z.zeichnung = z.zeichnung || {};
+    for (const [seite, liste] of Object.entries(q.zeichnung || {})) {
+        const vorh = new Set((z.zeichnung[seite] || []).map((s) => s.id));
+        for (const s of liste) if (!vorh.has(s.id)) { z.zeichnung[seite] = [...(z.zeichnung[seite] || []), s]; zahl.zeichnung++; }
+    }
+    // Arbeitsblatt
+    z.blatt = z.blatt || {};
+    const leer = (w) => w === undefined || w === null || (Array.isArray(w) ? w.length === 0 : String(w).trim() === '');
+    for (const [k, w] of Object.entries(q.blatt || {})) {
+        if (leer(w)) continue;
+        const alt = z.blatt[k];
+        if (leer(alt)) { z.blatt[k] = w; zahl.felder++; continue; }
+        if (JSON.stringify(alt) === JSON.stringify(w)) continue;
+        if (Array.isArray(alt) && Array.isArray(w)) {
+            const s = new Set(alt.map((x) => JSON.stringify(x)));
+            const neu = w.filter((x) => !s.has(JSON.stringify(x)));
+            if (neu.length) { z.blatt[k] = [...alt, ...neu]; zahl.felder++; }
+            continue;
+        }
+        let label = k;
+        for (const sct of BLATT) for (const f of sct.felder) if (f.k === k) label = f.l;
+        const notiz = `[${von}] abweichend im Arbeitsblatt – ${label}: ${w}`;
+        if ((z.vorgang || []).some((v) => v.text === notiz)) continue; // schon einmal übernommen
+        z.vorgang = [...(z.vorgang || []), { id: neueId(), zeit: uhr(jetzt), art: 'Rückmeldung / Notiz', text: notiz, prio: '', erledigt: false }];
+        zahl.vorgang++;
+    }
+    // Alarmdaten: neuerer Stand gewinnt
+    if (q.alarm && (!z.alarm || (q.alarm.ts || 0) > (z.alarm.ts || 0))) z.alarm = q.alarm;
+    const summe = Object.values(zahl).reduce((s, n) => s + n, 0);
+    z.verlauf = [...(z.verlauf || []), { zeit: jetzt, text: `Stand von ${von} übernommen: ${zahl.vorgang} Einträge, ${zahl.kraefte} Kräfte, ${zahl.karte} Kartenelemente, ${zahl.zeichnung} Striche, ${zahl.felder} Felder` }];
+    z.geaendert = jetzt;
+    return { e: z, summe };
+}
+
+/** Datei eines anderen iPads (oder eine Sicherung) einlesen: vorhandener Einsatz wird zusammengeführt, sonst neu angelegt */
+async function leseStand(datei) {
+    const d = JSON.parse(await datei.text());
+    if (d.format !== 'ff-reken-einsatz' || !d.einsatz || !d.einsatz.id) throw new Error('Das ist keine Einsatz-Datei dieser App');
+    const von = d.geraet || 'anderes iPad';
+    const vorh = await DB.hole(d.einsatz.id);
+    if (!vorh) {
+        const e = { ...d.einsatz, verlauf: [...(d.einsatz.verlauf || []), { zeit: Date.now(), text: `Von ${von} übernommen` }] };
+        await DB.speichere(e);
+        return { id: e.id, text: 'Einsatz übernommen' };
+    }
+    const r = fuehreZusammen(vorh, d.einsatz, von);
+    await DB.speichere(r.e);
+    return { id: r.e.id, text: r.summe ? `Stand von ${von} zusammengeführt (${r.summe} Ergänzungen)` : `Nichts Neues von ${von}` };
+}
+
 // ---------- Export ----------
-function mehr(e, el) {
+async function mehr(e, el) {
+    const fuehrung = (await DB.einst('rolle')) !== 'weiteres';
+    const senden = `<button class="knopf${fuehrung ? ' zweit' : ''}" id="senden">Stand senden (AirDrop)</button>`;
+    const holen = `<label class="knopf${fuehrung ? '' : ' zweit'}">Stand eines anderen iPads übernehmen<input type="file" id="holen" accept="application/json,.json" hidden></label>`;
     el.innerHTML = `
         <section class="karte-box">
             <h3>Einsatzbericht als PDF</h3>
@@ -585,9 +932,12 @@ function mehr(e, el) {
             <button class="knopf" id="pdf">PDF erstellen</button>
         </section>
         <section class="karte-box">
-            <h3>Sicherung</h3>
-            <p>Den Einsatz als Datei sichern (z. B. in Dateien oder per AirDrop auf ein anderes iPad) und dort wieder einlesen.</p>
-            <div class="reihe"><button class="knopf zweit" id="json">Als Datei sichern</button></div>
+            <h3>Mit anderen iPads</h3>
+            ${fuehrung
+        ? '<p>Dieses iPad ist das <b>Führungs-iPad</b>. Andere iPads schicken ihren Stand per AirDrop; die Datei hier einlesen. Neue Einträge, Kräfte, Zeichnungen und Felder werden ergänzt, nichts wird überschrieben. Abweichende Angaben erscheinen als Notiz im Führungsvorgang.</p>'
+        : '<p>Die Lage wird auf dem <b>Führungs-iPad</b> geführt. Mit „Stand senden“ schickst du deine Einträge per AirDrop dorthin (im Teilen-Menü AirDrop und das Führungs-iPad wählen). Auf dem Führungs-iPad wird nichts überschrieben, nur ergänzt.</p>'}
+            <div class="reihe">${fuehrung ? holen + senden : senden + holen}</div>
+            <p class="klein-text">Die Datei dient auch als Sicherung (z. B. in der Dateien-App speichern).</p>
         </section>
         <section class="karte-box">
             <h3>Einsatz</h3>
@@ -597,9 +947,18 @@ function mehr(e, el) {
             </div>
         </section>`;
     $('#pdf').onclick = () => erstellePdf(aktuell).catch((err) => { console.error(err); alert(`PDF konnte nicht erstellt werden: ${err.message}`); });
-    $('#json').onclick = () => {
-        const d = new Blob([JSON.stringify({ format: 'ff-reken-einsatz', version: 1, einsatz: aktuell }, null, 1)], { type: 'application/json' });
-        teileDatei(d, `Einsatz ${datum(aktuell.angelegt)} ${(aktuell.alarm || {}).sw || ''}.json`.replace(/[^\wäöüÄÖÜß .-]/g, ''));
+    $('#senden').onclick = () => sendeStand(aktuell);
+    $('#holen').onchange = async (ev) => {
+        const f = ev.target.files[0];
+        if (!f) return;
+        try {
+            const r = await leseStand(f);
+            await ladeListe();
+            toast(r.text);
+            if (r.id === aktuell.id) location.hash = `#/e/${encodeURIComponent(r.id)}/ablauf`;
+            else if (confirm(`${r.text}. Es ist ein anderer Einsatz – jetzt öffnen?`)) location.hash = `#/e/${encodeURIComponent(r.id)}/uebersicht`;
+        } catch (err) { alert(`Datei konnte nicht eingelesen werden: ${err.message}`); }
+        ev.target.value = '';
     };
     $('#abschluss').onclick = async () => {
         const an = !aktuell.abgeschlossen;
@@ -634,7 +993,9 @@ function ladeSkript(src) {
 }
 
 /** Kartenskizze als Bild: OSM-Kacheln (falls verfügbar) + Zeichnungen + Einsatzort. Unabhängig von der Kartenansicht. */
-async function kartenBild(e, breite = 1400, hoehe = 900) {
+async function kartenBild(e, breite = 1400, hoehe = 900, ebeneId) {
+    ebeneId = ebeneId || (e.karte && KARTEN[e.karte.layer] ? e.karte.layer : 'osm');
+    const k = KARTEN[ebeneId];
     const a = e.alarm || {};
     const lat = parseFloat(a.lat), lon = parseFloat(a.lon);
     const punkteAlle = [];
@@ -663,19 +1024,24 @@ async function kartenBild(e, breite = 1400, hoehe = 900) {
     const g = c.getContext('2d');
     g.fillStyle = '#eeeeee'; g.fillRect(0, 0, breite, hoehe);
     const kacheln = [];
-    for (let tx = Math.floor(x0 / 256); tx <= Math.floor((x0 + breite) / 256); tx++) {
-        for (let ty = Math.floor(y0 / 256); ty <= Math.floor((y0 + hoehe) / 256); ty++) {
+    const zk = Math.min(z, k.nativ);         // Kartendienst liefert evtl. nur bis zu einer Zoomstufe; dann vergrößern
+    const f = 2 ** (z - zk), gk = 256 * f;
+    let geladen = 0;
+    for (let tx = Math.floor(x0 / gk); tx <= Math.floor((x0 + breite) / gk); tx++) {
+        for (let ty = Math.floor(y0 / gk); ty <= Math.floor((y0 + hoehe) / gk); ty++) {
             kacheln.push(new Promise((res) => {
                 const img = new Image();
                 img.crossOrigin = 'anonymous';
                 const t = setTimeout(() => res(), 8000);
-                img.onload = () => { clearTimeout(t); g.drawImage(img, tx * 256 - x0, ty * 256 - y0); res(); };
+                img.onload = () => { clearTimeout(t); g.drawImage(img, tx * gk - x0, ty * gk - y0, gk, gk); geladen++; res(); };
                 img.onerror = () => { clearTimeout(t); res(); };
-                img.src = `https://tile.openstreetmap.org/${z}/${tx}/${ty}.png`;
+                img.src = kachelUrl(k, zk, tx, ty);
             }));
         }
     }
     await Promise.all(kacheln);
+    // Lässt der Kartendienst keine Übernahme ins Bild zu, die Straßenkarte nehmen
+    if (geladen === 0 && ebeneId !== 'osm') return kartenBild(e, breite, hoehe, 'osm');
     const P = (p) => { const q = proj(p, z); return [q[0] - x0, q[1] - y0]; };
     g.lineCap = 'round'; g.lineJoin = 'round';
     for (const x of ((e.karte && e.karte.elemente) || [])) {
@@ -700,7 +1066,7 @@ async function kartenBild(e, breite = 1400, hoehe = 900) {
         g.fillStyle = x.f; g.fillText(x.t, px, py + 1);
     }
     g.font = '16px -apple-system, Helvetica, sans-serif'; g.textAlign = 'right'; g.fillStyle = 'rgba(0,0,0,.7)';
-    g.fillText('Karte: © OpenStreetMap-Mitwirkende', breite - 10, hoehe - 14);
+    g.fillText(`Karte: ${k.attr}`, breite - 10, hoehe - 14);
     try { return c.toDataURL('image/jpeg', 0.85); } catch (err) { return null; }
 }
 
@@ -785,10 +1151,21 @@ async function erstellePdf(e) {
         for (const v of e.verlauf) zeile(`${datum(v.zeit)} ${uhr(v.zeit)}`, v.text);
     }
 
+    // Arbeitsblatt zum Zeichnen: jede beschriebene Seite als eigene Querformat-Seite am Ende
+    const vorlage = (await DB.einst('vorlage')) || [];
+    for (const [seite, liste] of Object.entries(e.zeichnung || {}).sort()) {
+        if (!liste || !liste.length) continue;
+        const { bild: sb, ratio } = await zbSeitenBild(vorlage[Number(seite) - 1] || null, liste);
+        doc.addPage('a4', 'landscape');
+        const bh = Math.min(195, 287 / ratio);
+        doc.addImage(sb, 'JPEG', (297 - bh * ratio) / 2, 5, bh * ratio, bh);
+    }
     const n = doc.getNumberOfPages();
+    const geraet = (await DB.einst('geraetename')) || '';
     for (let i = 1; i <= n; i++) {
         doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120, 120, 120);
-        doc.text(`Erstellt ${datum(Date.now())} ${uhr(Date.now())} · Seite ${i} von ${n}`, L0, 292);
+        const hoch = doc.internal.pageSize.getHeight();
+        doc.text(pdfText(`Erstellt ${datum(Date.now())} ${uhr(Date.now())}${geraet ? ` auf ${geraet}` : ''} · Seite ${i} von ${n}`), L0, hoch - 5);
     }
     const name = `Einsatzbericht ${datum(e.angelegt)} ${a.sw || ''}.pdf`.replace(/[^\wäöüÄÖÜß .-]/g, '').replace(/\s+/g, ' ');
     await teileDatei(doc.output('blob'), name);
@@ -835,6 +1212,8 @@ async function zeigeEinrichtung() {
     const schluessel = (await DB.einst('vapid')) || '';
     const geraet = (await DB.einst('geraetename')) || '';
     const aufbewahrung = (await DB.einst('aufbewahrungTage')) || 0;
+    const rolle = (await DB.einst('rolle')) || 'fuehrung';
+    const vorlage = (await DB.einst('vorlage')) || [];
     const abo = await aboHolen().catch(() => null);
     const erlaubt = typeof Notification !== 'undefined' ? Notification.permission : 'nicht unterstützt';
     const pushGeht = 'PushManager' in window && 'serviceWorker' in navigator;
@@ -870,7 +1249,11 @@ async function zeigeEinrichtung() {
         <section class="karte-box">
             <h2>Einstellungen</h2>
             <div class="formular mt">
-                <label class="feld"><span>Gerätename (nur zur Anzeige)</span><input id="e-name" value="${esc(geraet)}" placeholder="z. B. iPad ELW"></label>
+                <label class="feld"><span>Gerätename (erscheint beim Senden und im PDF)</span><input id="e-name" value="${esc(geraet)}" placeholder="z. B. iPad ELW"></label>
+                <div class="feld"><span>Rolle dieses iPads</span><div class="chips">
+                    <button type="button" class="chip${rolle === 'fuehrung' ? ' an' : ''}" data-rolle="fuehrung">Führungs-iPad (ELW)</button>
+                    <button type="button" class="chip${rolle === 'weiteres' ? ' an' : ''}" data-rolle="weiteres">Weiteres iPad</button></div>
+                    <small>Das Führungs-iPad führt die Lage. Weitere iPads schicken ihren Stand per AirDrop dorthin (Einsatz → Export).</small></div>
                 <label class="feld"><span>Einsätze automatisch löschen nach</span><select id="e-aufb">
                     ${[[0, 'nie'], [30, '30 Tagen'], [90, '90 Tagen'], [180, '180 Tagen'], [365, '1 Jahr']].map(([v, l]) => `<option value="${v}" ${Number(aufbewahrung) === v ? 'selected' : ''}>${l}</option>`).join('')}
                 </select></label>
@@ -878,9 +1261,16 @@ async function zeigeEinrichtung() {
             <p class="klein-text">Einsatzdaten enthalten personenbezogene Angaben (Adressen, Ansprechpartner). Sie bleiben nur auf diesem iPad. Bitte das iPad mit Code oder Face ID sichern.</p>
         </section>
         <section class="karte-box">
+            <h2>Vorlage Arbeitsblatt (zum Zeichnen)</h2>
+            <p>Die Seiten des Taktischen Arbeitsblatts als Bilder einlesen (beide Seiten auf einmal auswählen). Sie bleiben nur auf diesem iPad und erscheinen im Einsatz unter „Arbeitsblatt“ ganz unten zum Beschreiben mit dem Apple Pencil.</p>
+            <p class="klein-text">${vorlage.length ? `Geladen: ${vorlage.length} Seite(n) – ${vorlage.map((v) => esc(v.name || '')).join(', ')}` : 'Noch keine Vorlage geladen.'}</p>
+            <div class="reihe"><label class="knopf zweit">Bilder auswählen<input type="file" id="e-vorlage" accept="image/*" multiple hidden></label>
+                ${vorlage.length ? '<button class="knopf gefahr" id="e-vorlage-weg">Vorlage entfernen</button>' : ''}</div>
+        </section>
+        <section class="karte-box">
             <h2>Ausprobieren</h2>
             <p>Legt einen Beispiel-Einsatz mit erfundenen Daten an, um Karte, Ablauf und Arbeitsblatt zu testen.</p>
-            <div class="reihe"><button class="knopf zweit" id="e-beispiel">Beispiel-Einsatz anlegen</button><label class="knopf zweit">Sicherung einlesen<input type="file" id="e-import" accept="application/json,.json" hidden></label></div>
+            <div class="reihe"><button class="knopf zweit" id="e-beispiel">Beispiel-Einsatz anlegen</button><label class="knopf zweit">Einsatz-Datei einlesen<input type="file" id="e-import" accept="application/json,.json" hidden></label></div>
         </section>
     </div>`;
 
@@ -926,13 +1316,32 @@ async function zeigeEinrichtung() {
         const f = ev.target.files[0];
         if (!f) return;
         try {
-            const d = JSON.parse(await f.text());
-            if (d.format !== 'ff-reken-einsatz' || !d.einsatz || !d.einsatz.id) throw new Error('Keine Einsatz-Sicherung');
-            if (await DB.hole(d.einsatz.id) && !confirm('Diesen Einsatz gibt es schon. Überschreiben?')) return;
-            await DB.speichere(d.einsatz);
+            const r = await leseStand(f);
             await ladeListe();
-            location.hash = `#/e/${encodeURIComponent(d.einsatz.id)}/uebersicht`;
+            toast(r.text);
+            location.hash = `#/e/${encodeURIComponent(r.id)}/uebersicht`;
         } catch (err) { alert(`Datei konnte nicht eingelesen werden: ${err.message}`); }
+    };
+    $$('[data-rolle]').forEach((b) => {
+        b.onclick = async () => {
+            await DB.setzeEinst('rolle', b.dataset.rolle);
+            $$('[data-rolle]').forEach((x) => x.classList.toggle('an', x === b));
+            zeigeRolle();
+        };
+    });
+    $('#e-vorlage').onchange = async (ev) => {
+        try {
+            const v = await leseVorlage(ev.target.files);
+            if (!v.length) { toast('Keine Bilder ausgewählt'); return; }
+            await DB.setzeEinst('vorlage', v);
+            toast(`Vorlage mit ${v.length} Seite(n) gespeichert`);
+            zeigeEinrichtung();
+        } catch (err) { alert(`Bilder konnten nicht gelesen werden: ${err.message}`); }
+    };
+    if ($('#e-vorlage-weg')) $('#e-vorlage-weg').onclick = async () => {
+        if (!confirm('Vorlage vom iPad entfernen? Zeichnungen in den Einsätzen bleiben erhalten.')) return;
+        await DB.setzeEinst('vorlage', null);
+        zeigeEinrichtung();
     };
 }
 
@@ -946,6 +1355,12 @@ function beispiel() {
         einh: 'REK01 Zugalarm', lw: 'Löschwasserversorgung: Beispiel-Hydrant vor dem Gebäude', anf: 'Anfahrtsweg: Zufahrt über den Hof',
         br: 'Bereitstellungsraum: Parkplatz gegenüber', hw: 'Hinweis: Beispiel-Hinweis Baustelle', rm: 'Komme: 12 | Komme nicht: 3 | Offen: 20',
     };
+}
+
+async function zeigeRolle() {
+    const r = (await DB.einst('rolle')) || 'fuehrung';
+    const h = $('#seite h1');
+    if (h) h.innerHTML = `Einsätze ${r === 'fuehrung' ? '<span class="marke neu" title="Führungs-iPad">ELW</span>' : ''}`;
 }
 
 // ---------- Start ----------
@@ -993,6 +1408,7 @@ async function start() {
     // beim Zurückkehren in die App Liste auffrischen (Push kam, während die App im Hintergrund war)
     document.addEventListener('visibilitychange', () => { if (!document.hidden) ladeListe(); });
     await aufraeumen().catch(() => {});
+    zeigeRolle();
     await ladeListe();
     window.addEventListener('hashchange', route);
     route();
