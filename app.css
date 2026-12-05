@@ -387,3 +387,14 @@ table.tab input { min-height: 40px; }
 }
 .zb-flaeche img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .zb-flaeche canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+/* Fotos */
+.foto-raster { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-top: 12px; }
+.foto { margin: 0; padding: 8px; }
+.karte-box.foto + .karte-box.foto { margin-top: 0; }
+.foto img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; display: block; cursor: zoom-in; background: var(--flaeche2); }
+.foto figcaption { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.foto figcaption .z { font-weight: 600; font-size: 14px; white-space: nowrap; }
+.foto figcaption input { min-height: 36px; padding: 4px 8px; font-size: 15px; }
+.foto-gross { position: fixed; inset: 0; z-index: 3000; background: rgba(0, 0, 0, .92); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: calc(12px + var(--oben)) 12px calc(12px + var(--unten)); }
+.foto-gross img { max-width: 100%; max-height: calc(100% - 64px); object-fit: contain; }

@@ -8,12 +8,15 @@ const DB = (() => {
     function oeffne() {
         if (dbPromise) return dbPromise;
         dbPromise = new Promise((resolve, reject) => {
-            const req = indexedDB.open(NAME, 1);
+            const req = indexedDB.open(NAME, 2);
             req.onupgradeneeded = () => {
                 const db = req.result;
                 if (!db.objectStoreNames.contains('einsaetze')) db.createObjectStore('einsaetze', { keyPath: 'id' });
                 if (!db.objectStoreNames.contains('einst')) db.createObjectStore('einst');
+                // Version 2: Fotos getrennt speichern (sonst würde jeder Tastendruck alle Bilder neu schreiben)
+                if (!db.objectStoreNames.contains('fotos')) db.createObjectStore('fotos', { keyPath: 'id' }).createIndex('einsatz', 'einsatz');
             };
+            req.onblocked = () => console.warn('Datenbank-Update wartet: App in anderem Fenster offen');
             req.onsuccess = () => resolve(req.result);
             req.onerror = () => { dbPromise = null; reject(req.error); };
         });
@@ -48,6 +51,14 @@ const DB = (() => {
             neu.geaendert = Date.now();
             await req2p(s.put(neu));
             return neu;
+        }),
+        fotos: (einsatz) => tx('fotos', 'readonly', (s) => req2p(s.index('einsatz').getAll(einsatz))),
+        speichereFoto: (f) => tx('fotos', 'readwrite', (s) => req2p(s.put(f))),
+        loescheFoto: (id) => tx('fotos', 'readwrite', (s) => req2p(s.delete(id))),
+        loescheFotosVon: (einsatz) => tx('fotos', 'readwrite', async (s) => {
+            const keys = await req2p(s.index('einsatz').getAllKeys(einsatz));
+            for (const k of keys) await req2p(s.delete(k));
+            return keys.length;
         }),
         einst: (k) => tx('einst', 'readonly', (s) => req2p(s.get(k))),
         setzeEinst: (k, v) => tx('einst', 'readwrite', (s) => req2p(s.put(v, k))),

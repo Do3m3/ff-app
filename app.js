@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const ARTEN = ['Führung', 'Organisation / Kommunikation', 'Rückmeldung / Notiz', 'Maßnahme'];
@@ -108,6 +108,7 @@ async function route() {
     const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
     const teileH = h.split('/');
     if (karte) { karte.remove(); karte = null; }
+    gibFotoUrlsFrei();
     if (teileH[0] === 'e' && teileH[1]) {
         const e = await DB.hole(teileH[1]);
         if (!e) { location.hash = '#/'; return; }
@@ -131,11 +132,12 @@ async function route() {
                <p><a class="knopf" href="#/einrichtung">Einrichtung öffnen</a></p></div></div>`;
     }
     zeigeListe();
+    bildschirmAn();
 }
 
 function kopf(e, tab) {
     const a = e.alarm || {};
-    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['mehr', 'Export']];
+    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['fotos', 'Fotos'], ['mehr', 'Export']];
     return `<div class="kopf">
         <div class="zeile">
             <a class="knopf zweit klein zurueck" href="#/">‹ Liste</a>
@@ -150,7 +152,7 @@ function kopf(e, tab) {
 
 function zeigeEinsatz(e, tab) {
     const haupt = $('#haupt');
-    const inhalte = { uebersicht, karte: karteTab, ablauf, blatt: blattTab, mehr };
+    const inhalte = { uebersicht, karte: karteTab, ablauf, blatt: blattTab, fotos: fotosTab, mehr };
     const f = inhalte[tab] || uebersicht;
     haupt.innerHTML = kopf(e, tab) + '<div class="inhalt" id="inhalt"></div>';
     haupt.scrollTop = 0;
@@ -883,7 +885,8 @@ async function tresorVorhanden() {
 // ---------- Mehrere iPads: Stand senden und zusammenführen ----------
 async function sendeStand(e) {
     const geraet = (await DB.einst('geraetename')) || 'iPad';
-    const d = new Blob([JSON.stringify({ format: 'ff-reken-einsatz', version: 1, geraet, gesendet: Date.now(), einsatz: e }, null, 1)], { type: 'application/json' });
+    const fotos = await Promise.all((await DB.fotos(e.id)).map(async (f) => ({ ...f, bild: await blobZuDataUrl(f.bild) })));
+    const d = new Blob([JSON.stringify({ format: 'ff-reken-einsatz', version: 1, geraet, gesendet: Date.now(), einsatz: e, fotos }, null, 1)], { type: 'application/json' });
     const a = e.alarm || {};
     await teileDatei(d, `Stand ${geraet} ${datum(Date.now())} ${uhr(Date.now()).replace(':', '-')} ${a.sw || ''}.json`.replace(/[^\wäöüÄÖÜß .-]/g, '').replace(/\s+/g, ' '));
 }
@@ -953,6 +956,16 @@ async function leseStand(datei) {
     const d = JSON.parse(await datei.text());
     if (d.format !== 'ff-reken-einsatz' || !d.einsatz || !d.einsatz.id) throw new Error('Das ist keine Einsatz-Datei dieser App');
     const von = d.geraet || 'anderes iPad';
+    // Fotos: fehlende übernehmen (gleiche ID = schon vorhanden)
+    let neueFotos = 0;
+    if (Array.isArray(d.fotos) && d.fotos.length) {
+        const da = new Set((await DB.fotos(d.einsatz.id)).map((f) => f.id));
+        for (const f of d.fotos) {
+            if (!f || !f.id || da.has(f.id) || typeof f.bild !== 'string' || !f.bild.startsWith('data:image/')) continue;
+            await DB.speichereFoto({ ...f, einsatz: d.einsatz.id, notiz: f.notiz ? `[${von}] ${f.notiz}` : `[${von}]`, bild: await dataUrlZuBlob(f.bild) });
+            neueFotos++;
+        }
+    }
     const vorh = await DB.hole(d.einsatz.id);
     if (!vorh) {
         const e = { ...d.einsatz, verlauf: [...(d.einsatz.verlauf || []), { zeit: Date.now(), text: `Von ${von} übernommen` }] };
@@ -961,7 +974,97 @@ async function leseStand(datei) {
     }
     const r = fuehreZusammen(vorh, d.einsatz, von);
     await DB.speichere(r.e);
-    return { id: r.e.id, text: r.summe ? `Stand von ${von} zusammengeführt (${r.summe} Ergänzungen)` : `Nichts Neues von ${von}` };
+    if (neueFotos) r.e.verlauf.push({ zeit: Date.now(), text: `${neueFotos} Foto(s) von ${von} übernommen` });
+    if (neueFotos) await DB.speichere(r.e);
+    const summe = r.summe + neueFotos;
+    return { id: r.e.id, text: summe ? `Stand von ${von} zusammengeführt (${summe} Ergänzungen${neueFotos ? `, davon ${neueFotos} Fotos` : ''})` : `Nichts Neues von ${von}` };
+}
+
+// ---------- Fotos zum Einsatz ----------
+const blobZuDataUrl = (b) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(b); });
+const dataUrlZuBlob = (d) => fetch(d).then((r) => r.blob());
+
+/** Foto verkleinern (max. 1600 px, JPEG), damit viele Fotos auf das iPad passen */
+async function verkleinereFoto(datei) {
+    const url = URL.createObjectURL(datei);
+    try {
+        const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Bild nicht lesbar')); i.src = url; });
+        const s = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.82));
+        return { blob, w: c.width, h: c.height };
+    } finally { URL.revokeObjectURL(url); }
+}
+
+let fotoUrls = [];
+function gibFotoUrlsFrei() { fotoUrls.forEach((u) => URL.revokeObjectURL(u)); fotoUrls = []; }
+
+async function fotosTab(e, el) {
+    el.innerHTML = `
+        <section class="karte-box">
+            <h3>Fotos</h3>
+            <p class="klein-text" style="margin-top:0">Fotos bleiben nur auf diesem iPad, kommen in den PDF-Bericht und werden mit „Stand senden“ an das Führungs-iPad übertragen.</p>
+            <div class="reihe">
+                <label class="knopf">Foto aufnehmen<input type="file" id="f-kamera" accept="image/*" capture="environment" hidden></label>
+                <label class="knopf zweit">Aus Fotos wählen<input type="file" id="f-auswahl" accept="image/*" multiple hidden></label>
+            </div>
+        </section>
+        <div id="f-liste" class="foto-raster"></div>
+        <div id="f-gross" class="foto-gross" hidden><img alt=""><button class="knopf zweit" id="f-zu">Schließen</button></div>`;
+
+    const zeige = async () => {
+        gibFotoUrlsFrei();
+        const liste = (await DB.fotos(aktuell.id)).sort((a, b) => a.zeit - b.zeit);
+        $('#f-liste').innerHTML = liste.length ? liste.map((f) => {
+            const u = URL.createObjectURL(f.bild); fotoUrls.push(u);
+            return `<figure class="foto karte-box">
+                <img src="${u}" alt="Foto ${uhr(f.zeit)}" data-gross="${u}">
+                <figcaption><span class="z">${uhr(f.zeit)} Uhr</span>
+                    <input data-notiz="${esc(f.id)}" value="${esc(f.notiz || '')}" placeholder="Notiz zum Foto">
+                    <button class="mini" data-weg="${esc(f.id)}" aria-label="Foto löschen">✕</button></figcaption>
+            </figure>`;
+        }).join('') : '<div class="leer">Noch keine Fotos.</div>';
+    };
+    await zeige();
+
+    const nimmAuf = async (dateien) => {
+        let n = 0;
+        for (const d of dateien) {
+            try {
+                const { blob, w, h } = await verkleinereFoto(d);
+                const zeit = d.lastModified && Math.abs(Date.now() - d.lastModified) < 7 * 864e5 ? d.lastModified : Date.now();
+                await DB.speichereFoto({ id: neueId(), einsatz: aktuell.id, zeit, bild: blob, w, h, notiz: '' });
+                n++;
+            } catch (err) { toast(err.message); }
+        }
+        if (n) {
+            await aendere((d) => { d.verlauf.push({ zeit: Date.now(), text: `${n} Foto(s) hinzugefügt` }); return d; }, true);
+            toast(`${n} Foto(s) gespeichert`);
+            await zeige();
+        }
+    };
+    $('#f-kamera').onchange = (ev) => { nimmAuf([...ev.target.files]); ev.target.value = ''; };
+    $('#f-auswahl').onchange = (ev) => { nimmAuf([...ev.target.files]); ev.target.value = ''; };
+
+    const notizTimer = {};
+    el.addEventListener('input', (ev) => {
+        const id = ev.target.dataset.notiz;
+        if (!id) return;
+        clearTimeout(notizTimer[id]);
+        const wert = ev.target.value;
+        notizTimer[id] = setTimeout(async () => {
+            const f = (await DB.fotos(aktuell.id)).find((x) => x.id === id);
+            if (f) { f.notiz = wert; await DB.speichereFoto(f); }
+        }, 400);
+    });
+    el.addEventListener('click', async (ev) => {
+        const t = ev.target;
+        if (t.dataset.gross) { const g = $('#f-gross'); $('img', g).src = t.dataset.gross; g.hidden = false; }
+        if (t.id === 'f-zu' || t.id === 'f-gross') $('#f-gross').hidden = true;
+        if (t.dataset.weg && confirm('Foto löschen?')) { await DB.loescheFoto(t.dataset.weg); await zeige(); }
+    });
 }
 
 // ---------- Export ----------
@@ -972,7 +1075,7 @@ async function mehr(e, el) {
     el.innerHTML = `
         <section class="karte-box">
             <h3>Einsatzbericht als PDF</h3>
-            <p>Enthält Einsatzdaten, Kartenskizze, Kräfte, Führungsvorgang, Arbeitsblatt und Protokoll. Danach über „Teilen“ speichern, drucken oder per AirDrop/Mail weitergeben.</p>
+            <p>Enthält Einsatzdaten, Kartenskizze, Kräfte, Führungsvorgang, Arbeitsblatt, Fotos und Protokoll. Danach über „Teilen“ speichern, drucken oder per AirDrop/Mail weitergeben.</p>
             <button class="knopf" id="pdf">PDF erstellen</button>
         </section>
         <section class="karte-box">
@@ -1011,6 +1114,7 @@ async function mehr(e, el) {
     };
     $('#loeschen').onclick = async () => {
         if (!confirm('Diesen Einsatz mit allen Einträgen endgültig vom iPad löschen?')) return;
+        await DB.loescheFotosVon(aktuell.id);
         await DB.loesche(aktuell.id);
         await ladeListe();
         location.hash = '#/';
@@ -1190,6 +1294,25 @@ async function erstellePdf(e) {
             else zeile(f.l, w);
         }
     }
+    const fotos = (await DB.fotos(e.id)).sort((p, q) => p.zeit - q.zeit);
+    if (fotos.length) {
+        ueberschrift(`Fotos (${fotos.length})`);
+        const fb = 87, abstandX = 6;
+        for (let i = 0; i < fotos.length; i += 2) {
+            const paar = fotos.slice(i, i + 2);
+            const hoehen = paar.map((f) => Math.min(75, fb * f.h / f.w));
+            const h = Math.max(...hoehen);
+            neueSeiteWennNoetig(h + 12);
+            for (let j = 0; j < paar.length; j++) {
+                const f = paar[j], x = L0 + j * (fb + abstandX), bw = hoehen[j] * f.w / f.h;
+                doc.addImage(await blobZuDataUrl(f.bild), 'JPEG', x, y, bw, hoehen[j]);
+                doc.setFontSize(8); doc.setTextColor(90, 90, 90);
+                doc.text(doc.splitTextToSize(pdfText(`${uhr(f.zeit)} Uhr${f.notiz ? ` – ${f.notiz}` : ''}`), fb), x, y + h + 4);
+                doc.setTextColor(0, 0, 0);
+            }
+            y += h + 11;
+        }
+    }
     if ((e.verlauf || []).length) {
         ueberschrift('Automatisches Protokoll');
         for (const v of e.verlauf) zeile(`${datum(v.zeit)} ${uhr(v.zeit)}`, v.text);
@@ -1257,6 +1380,7 @@ async function zeigeEinrichtung() {
     const geraet = (await DB.einst('geraetename')) || '';
     const aufbewahrung = (await DB.einst('aufbewahrungTage')) || 0;
     const rolle = (await DB.einst('rolle')) || 'fuehrung';
+    const wach = (await DB.einst('wachBleiben')) !== false;
     const vorlage = (await DB.einst('vorlage')) || [];
     const tresor = vorlage.length ? false : await tresorVorhanden();
     const abo = await aboHolen().catch(() => null);
@@ -1299,6 +1423,9 @@ async function zeigeEinrichtung() {
                     <button type="button" class="chip${rolle === 'fuehrung' ? ' an' : ''}" data-rolle="fuehrung">Führungs-iPad (ELW)</button>
                     <button type="button" class="chip${rolle === 'weiteres' ? ' an' : ''}" data-rolle="weiteres">Weiteres iPad</button></div>
                     <small>Das Führungs-iPad führt die Lage. Weitere iPads schicken ihren Stand per AirDrop dorthin (Einsatz → Export).</small></div>
+                <div class="feld"><span>Bildschirm</span><div class="chips">
+                    <button type="button" class="chip${wach ? ' an' : ''}" id="e-wach">Bleibt an, solange ein offener Einsatz angezeigt wird</button></div>
+                    <small>${'wakeLock' in navigator ? 'Gilt, solange die App im Vordergrund ist. Ist der Einsatz abgeschlossen, sperrt sich das iPad wieder normal.' : 'Wird auf diesem Gerät bzw. dieser iPadOS-Version nicht unterstützt.'}</small></div>
                 <label class="feld"><span>Einsätze automatisch löschen nach</span><select id="e-aufb">
                     ${[[0, 'nie'], [30, '30 Tagen'], [90, '90 Tagen'], [180, '180 Tagen'], [365, '1 Jahr']].map(([v, l]) => `<option value="${v}" ${Number(aufbewahrung) === v ? 'selected' : ''}>${l}</option>`).join('')}
                 </select></label>
@@ -1374,6 +1501,12 @@ async function zeigeEinrichtung() {
             location.hash = `#/e/${encodeURIComponent(r.id)}/uebersicht`;
         } catch (err) { alert(`Datei konnte nicht eingelesen werden: ${err.message}`); }
     };
+    $('#e-wach').onclick = async () => {
+        const an = !$('#e-wach').classList.contains('an');
+        await DB.setzeEinst('wachBleiben', an);
+        $('#e-wach').classList.toggle('an', an);
+        bildschirmAn();
+    };
     $$('[data-rolle]').forEach((b) => {
         b.onclick = async () => {
             await DB.setzeEinst('rolle', b.dataset.rolle);
@@ -1434,6 +1567,21 @@ function beispiel() {
     };
 }
 
+// ---------- Bildschirm bleibt an (bei offenem Einsatz) ----------
+let wachSperre = null;
+async function bildschirmAn() {
+    const gewuenscht = (await DB.einst('wachBleiben')) !== false && aktuell && !aktuell.abgeschlossen && !document.hidden;
+    try {
+        if (gewuenscht && !wachSperre && 'wakeLock' in navigator) {
+            wachSperre = await navigator.wakeLock.request('screen');
+            wachSperre.addEventListener('release', () => { wachSperre = null; });
+        } else if (!gewuenscht && wachSperre) {
+            await wachSperre.release();
+            wachSperre = null;
+        }
+    } catch (err) { wachSperre = null; /* z. B. Energiesparmodus: dann eben nicht */ }
+}
+
 async function zeigeRolle() {
     const r = (await DB.einst('rolle')) || 'fuehrung';
     const h = $('#seite h1');
@@ -1445,7 +1593,7 @@ async function aufraeumen() {
     const tage = Number(await DB.einst('aufbewahrungTage')) || 0;
     if (!tage) return;
     const grenze = Date.now() - tage * 24 * 60 * 60 * 1000;
-    for (const e of await DB.alle()) if (e.angelegt < grenze) await DB.loesche(e.id);
+    for (const e of await DB.alle()) if (e.angelegt < grenze) { await DB.loescheFotosVon(e.id); await DB.loesche(e.id); }
 }
 
 async function start() {
@@ -1483,7 +1631,7 @@ async function start() {
         };
     } catch (err) { /* ältere Geräte */ }
     // beim Zurückkehren in die App Liste auffrischen (Push kam, während die App im Hintergrund war)
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) ladeListe(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) ladeListe(); bildschirmAn(); });
     await aufraeumen().catch(() => {});
     zeigeRolle();
     await ladeListe();
