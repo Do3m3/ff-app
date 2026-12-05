@@ -1314,7 +1314,7 @@ async function zeigeEinrichtung() {
                 <p>Die Seiten des Taktischen Arbeitsblatts als Bilder einlesen (beide Seiten auf einmal auswählen).</p>
                 <div class="reihe"><label class="knopf zweit">Bilder auswählen<input type="file" id="e-vorlage" accept="image/*" multiple hidden></label>
                 ${vorlage.length ? '<button class="knopf gefahr" id="e-vorlage-weg">Vorlage entfernen</button>' : ''}</div></details>
-            ${vorlage.length ? `<details class="mt"><summary class="klein-text">Für alle iPads bereitstellen (verschlüsselt)</summary>
+            ${vorlage.length ? `<details class="mt"><summary class="klein-text">Für alle iPads bereitstellen / Zugangswort ändern</summary>
                 <p>Zugangswort festlegen. Die App erzeugt daraus die Datei <b>vorlage.enc</b>. Diese ins Repository <b>ff-app</b> hochladen. Danach reicht auf jedem iPad das Zugangswort. Ohne das Wort ist die Datei nicht lesbar. Das Wort nicht im Repository und nicht im Chat ablegen.</p>
                 <div class="formular"><input type="password" id="e-wort1" placeholder="Zugangswort (mind. 8 Zeichen)" autocomplete="new-password"><input type="password" id="e-wort2" placeholder="Zugangswort wiederholen" autocomplete="new-password"></div>
                 <div class="reihe mt"><button class="knopf zweit" id="e-verschluesseln">vorlage.enc erzeugen</button></div></details>` : ''}
