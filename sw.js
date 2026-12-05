@@ -1,7 +1,7 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-05-1';
+const VERSION = 'ffr-2026-12-05-2';
 const APP = [
     './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './manifest.webmanifest',
     './icon-192.png', './icon-512.png', './apple-touch-icon.png',
@@ -54,6 +54,7 @@ self.addEventListener('fetch', (event) => {
     const req = event.request;
     if (req.method !== 'GET') return;
     const url = new URL(req.url);
+    if (url.pathname.endsWith('/vorlage.enc')) return; // geschützte Vorlage immer frisch aus dem Netz
     if (KACHEL_HOSTS.includes(url.hostname)) {
         event.respondWith(kachel(req).catch(() => new Response('', { status: 504 })));
         return;

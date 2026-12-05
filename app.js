@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const ARTEN = ['Führung', 'Organisation / Kommunikation', 'Rückmeldung / Notiz', 'Maßnahme'];
@@ -709,7 +709,7 @@ async function zeichenblatt(el) {
     const sec = document.createElement('section');
     sec.className = 'karte-box zb';
     sec.innerHTML = `<h3>Arbeitsblatt zum Zeichnen</h3>
-        ${vorlage.length ? '' : '<div class="info" style="margin-bottom:10px">Noch keine Vorlage geladen. Unter <a href="#/einrichtung">Einrichtung</a> → „Vorlage Arbeitsblatt“ die Bilder des Taktischen Arbeitsblatts einlesen. Bis dahin ist die Fläche leer.</div>'}
+        ${vorlage.length ? '' : '<div class="info" style="margin-bottom:10px">Noch keine Vorlage auf diesem iPad. Unter <a href="#/einrichtung">Einrichtung</a> → „Vorlage Arbeitsblatt“ mit dem Zugangswort freischalten (oder die Bilder von Hand einlesen). Bis dahin ist die Fläche leer.</div>'}
         <div class="reihe zb-werkzeuge">
             ${ZB_FARBEN.map((f, i) => `<button class="farbe${i === 0 ? ' an' : ''}" data-zb-farbe="${f}" style="background:${f}" aria-label="Farbe"></button>`).join('')}
             <button class="chip an" data-zb-breite="1.6">fein</button><button class="chip" data-zb-breite="4">dick</button>
@@ -834,6 +834,50 @@ async function leseVorlage(dateien) {
         URL.revokeObjectURL(url);
     }
     return aus;
+}
+
+// ---------- Geschützte Vorlage (verschlüsselt im Repository, Zugangswort nur bei der Feuerwehr) ----------
+const TRESOR_DATEI = 'vorlage.enc';
+const TRESOR_RUNDEN = 310000;
+
+function b64AusBytes(u8) {
+    let s = '';
+    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    return btoa(s);
+}
+const bytesAusB64 = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
+
+async function tresorSchluessel(wort, salt, runden) {
+    const basis = await crypto.subtle.importKey('raw', new TextEncoder().encode(wort.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: runden, hash: 'SHA-256' }, basis, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+
+/** Verschlüsselt die Vorlage mit dem Zugangswort (PBKDF2 + AES-256-GCM) */
+async function verschluesseleVorlage(vorlage, wort) {
+    const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+    const k = await tresorSchluessel(wort, salt, TRESOR_RUNDEN);
+    const daten = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(JSON.stringify(vorlage))));
+    return new Blob([JSON.stringify({ format: 'ff-reken-vorlage', v: 1, runden: TRESOR_RUNDEN, salt: b64AusBytes(salt), iv: b64AusBytes(iv), daten: b64AusBytes(daten) })], { type: 'application/octet-stream' });
+}
+
+/** Entschlüsselt; bei falschem Zugangswort wird ein Fehler geworfen */
+async function entschluesseleVorlage(t, wort) {
+    const d = typeof t === 'string' ? JSON.parse(t) : t;
+    if (d.format !== 'ff-reken-vorlage') throw new Error('Unbekannte Datei');
+    const k = await tresorSchluessel(wort, bytesAusB64(d.salt), d.runden);
+    let klar;
+    try { klar = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytesAusB64(d.iv) }, k, bytesAusB64(d.daten)); } catch (err) { throw new Error('Zugangswort falsch'); }
+    const v = JSON.parse(new TextDecoder().decode(klar));
+    if (!Array.isArray(v) || !v.length || !v[0].src) throw new Error('Vorlage beschädigt');
+    return v;
+}
+
+/** Liegt eine geschützte Vorlage im Repository? (nur mit Netz prüfbar) */
+async function tresorVorhanden() {
+    try {
+        const r = await fetch(TRESOR_DATEI, { method: 'HEAD', cache: 'no-store' });
+        return r.ok;
+    } catch (err) { return false; }
 }
 
 // ---------- Mehrere iPads: Stand senden und zusammenführen ----------
@@ -1214,6 +1258,7 @@ async function zeigeEinrichtung() {
     const aufbewahrung = (await DB.einst('aufbewahrungTage')) || 0;
     const rolle = (await DB.einst('rolle')) || 'fuehrung';
     const vorlage = (await DB.einst('vorlage')) || [];
+    const tresor = vorlage.length ? false : await tresorVorhanden();
     const abo = await aboHolen().catch(() => null);
     const erlaubt = typeof Notification !== 'undefined' ? Notification.permission : 'nicht unterstützt';
     const pushGeht = 'PushManager' in window && 'serviceWorker' in navigator;
@@ -1262,10 +1307,17 @@ async function zeigeEinrichtung() {
         </section>
         <section class="karte-box">
             <h2>Vorlage Arbeitsblatt (zum Zeichnen)</h2>
-            <p>Die Seiten des Taktischen Arbeitsblatts als Bilder einlesen (beide Seiten auf einmal auswählen). Sie bleiben nur auf diesem iPad und erscheinen im Einsatz unter „Arbeitsblatt“ ganz unten zum Beschreiben mit dem Apple Pencil.</p>
-            <p class="klein-text">${vorlage.length ? `Geladen: ${vorlage.length} Seite(n) – ${vorlage.map((v) => esc(v.name || '')).join(', ')}` : 'Noch keine Vorlage geladen.'}</p>
-            <div class="reihe"><label class="knopf zweit">Bilder auswählen<input type="file" id="e-vorlage" accept="image/*" multiple hidden></label>
-                ${vorlage.length ? '<button class="knopf gefahr" id="e-vorlage-weg">Vorlage entfernen</button>' : ''}</div>
+            ${tresor ? `<div class="info" style="margin:8px 0">Für eure iPads liegt eine geschützte Vorlage bereit. Zugangswort eingeben, dann ist das Arbeitsblatt auf diesem iPad.</div>
+                <div class="mit-knopf"><input type="password" id="e-wort" placeholder="Zugangswort" autocomplete="off" autocapitalize="off"><button class="knopf" id="e-freischalten">Freischalten</button></div>` : ''}
+            <p class="klein-text">${vorlage.length ? `Geladen: ${vorlage.length} Seite(n) – ${vorlage.map((v) => esc(v.name || '')).join(', ')}` : 'Noch keine Vorlage auf diesem iPad.'}</p>
+            <details${tresor ? '' : ' open'}><summary class="klein-text">Von Hand einlesen</summary>
+                <p>Die Seiten des Taktischen Arbeitsblatts als Bilder einlesen (beide Seiten auf einmal auswählen).</p>
+                <div class="reihe"><label class="knopf zweit">Bilder auswählen<input type="file" id="e-vorlage" accept="image/*" multiple hidden></label>
+                ${vorlage.length ? '<button class="knopf gefahr" id="e-vorlage-weg">Vorlage entfernen</button>' : ''}</div></details>
+            ${vorlage.length ? `<details class="mt"><summary class="klein-text">Für alle iPads bereitstellen (verschlüsselt)</summary>
+                <p>Zugangswort festlegen. Die App erzeugt daraus die Datei <b>vorlage.enc</b>. Diese ins Repository <b>ff-app</b> hochladen. Danach reicht auf jedem iPad das Zugangswort. Ohne das Wort ist die Datei nicht lesbar. Das Wort nicht im Repository und nicht im Chat ablegen.</p>
+                <div class="formular"><input type="password" id="e-wort1" placeholder="Zugangswort (mind. 8 Zeichen)" autocomplete="new-password"><input type="password" id="e-wort2" placeholder="Zugangswort wiederholen" autocomplete="new-password"></div>
+                <div class="reihe mt"><button class="knopf zweit" id="e-verschluesseln">vorlage.enc erzeugen</button></div></details>` : ''}
         </section>
         <section class="karte-box">
             <h2>Ausprobieren</h2>
@@ -1337,6 +1389,31 @@ async function zeigeEinrichtung() {
             toast(`Vorlage mit ${v.length} Seite(n) gespeichert`);
             zeigeEinrichtung();
         } catch (err) { alert(`Bilder konnten nicht gelesen werden: ${err.message}`); }
+    };
+    if ($('#e-freischalten')) $('#e-freischalten').onclick = async () => {
+        const wort = $('#e-wort').value;
+        if (!wort) { toast('Bitte das Zugangswort eingeben'); return; }
+        try {
+            toast('Wird entschlüsselt …');
+            const r = await fetch(TRESOR_DATEI, { cache: 'no-store' });
+            if (!r.ok) throw new Error('Vorlage nicht erreichbar (Internet?)');
+            const v = await entschluesseleVorlage(await r.text(), wort);
+            await DB.setzeEinst('vorlage', v);
+            toast('Arbeitsblatt freigeschaltet');
+            zeigeEinrichtung();
+        } catch (err) { alert(err.message); }
+    };
+    if ($('#e-verschluesseln')) $('#e-verschluesseln').onclick = async () => {
+        const w1 = $('#e-wort1').value, w2 = $('#e-wort2').value;
+        if (w1.length < 8) { toast('Mindestens 8 Zeichen'); return; }
+        if (w1 !== w2) { toast('Die beiden Eingaben stimmen nicht überein'); return; }
+        try {
+            const datei = await verschluesseleVorlage(await DB.einst('vorlage'), w1);
+            await entschluesseleVorlage(await datei.text(), w1); // Gegenprobe
+            $('#e-wort1').value = ''; $('#e-wort2').value = '';
+            await teileDatei(datei, TRESOR_DATEI);
+            toast('vorlage.enc erzeugt');
+        } catch (err) { alert(`Verschlüsseln fehlgeschlagen: ${err.message}`); }
     };
     if ($('#e-vorlage-weg')) $('#e-vorlage-weg').onclick = async () => {
         if (!confirm('Vorlage vom iPad entfernen? Zeichnungen in den Einsätzen bleiben erhalten.')) return;

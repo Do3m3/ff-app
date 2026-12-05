@@ -61,10 +61,19 @@ Eine Stichworterhöhung aktualisiert die Alarmdaten. Karte, Ablauf und Arbeitsbl
 
 ### Arbeitsblatt zum Zeichnen
 
-- Die zwei Seiten des Taktischen Arbeitsblatts einmal als Bilder einlesen: **Einrichtung → Vorlage Arbeitsblatt**.
-- Die Vorlage liegt nur auf dem iPad und nicht im Repository, denn das Blatt ist urheberrechtlich geschützt (© IdF NRW).
-- Danach unter **Arbeitsblatt** ganz unten mit dem Apple Pencil schreiben und zeichnen.
-- Beschriebene Seiten erscheinen im PDF-Bericht.
+Das Blatt ist urheberrechtlich geschützt (© IdF NRW). Es liegt deshalb nur **verschlüsselt** als `vorlage.enc` im Repository. Ohne Zugangswort ist die Datei nicht lesbar.
+
+**Einmalig auf einem iPad bereitstellen:**
+1. Unter **Einrichtung → Vorlage Arbeitsblatt → Von Hand einlesen** die zwei Bilder der Seiten einlesen.
+2. **Für alle iPads bereitstellen** öffnen, ein Zugangswort festlegen und `vorlage.enc` erzeugen.
+3. Die Datei ins Repository hochladen, ins Hauptverzeichnis.
+
+Das Zugangswort nie im Repository ablegen.
+
+**Auf jedem iPad:**
+- Unter **Einrichtung** das Zugangswort eingeben und auf **Freischalten** tippen.
+
+Danach unter **Arbeitsblatt** ganz unten mit dem Apple Pencil schreiben und zeichnen. Beschriebene Seiten erscheinen im PDF-Bericht.
 
 ### Mehrere iPads
 
