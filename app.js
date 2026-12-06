@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const ARTEN = ['Führung', 'Organisation / Kommunikation', 'Rückmeldung / Notiz', 'Maßnahme'];
@@ -1075,8 +1075,17 @@ async function mehr(e, el) {
     el.innerHTML = `
         <section class="karte-box">
             <h3>Einsatzbericht als PDF</h3>
-            <p>Enthält Einsatzdaten, Kartenskizze, Kräfte, Führungsvorgang, Arbeitsblatt, Fotos und Protokoll. Danach über „Teilen“ speichern, drucken oder per AirDrop/Mail weitergeben.</p>
+            <p>Enthält Einsatzdaten, Kartenskizze, Kräfte, Führungsvorgang, Arbeitsblatt, Fotos und Protokoll.</p>
             <button class="knopf" id="pdf">PDF erstellen</button>
+            <div id="pdf-fertig" hidden class="mt">
+                <p class="klein-text" id="pdf-name"></p>
+                <div class="reihe">
+                    <button class="knopf" id="pdf-mail">Per Mail senden</button>
+                    <button class="knopf zweit" id="pdf-ansehen">Ansehen</button>
+                    <button class="knopf zweit" id="pdf-teilen">Teilen / Speichern / Drucken</button>
+                </div>
+                <p class="klein-text">„Per Mail senden“ öffnet das Teilen-Menü mit vorbereitetem Text; dort <b>Mail</b> antippen und den Empfänger eintragen.</p>
+            </div>
         </section>
         <section class="karte-box">
             <h3>Mit anderen iPads</h3>
@@ -1093,7 +1102,36 @@ async function mehr(e, el) {
                 <button class="knopf gefahr" id="loeschen">Einsatz löschen</button>
             </div>
         </section>`;
-    $('#pdf').onclick = () => erstellePdf(aktuell).catch((err) => { console.error(err); alert(`PDF konnte nicht erstellt werden: ${err.message}`); });
+    let pdf = null;
+    $('#pdf').onclick = async () => {
+        const knopf = $('#pdf');
+        knopf.disabled = true; knopf.textContent = 'PDF wird erstellt …';
+        try {
+            pdf = await erstellePdf(aktuell);
+            $('#pdf-name').textContent = `Fertig: ${pdf.name} (${Math.max(1, Math.round(pdf.blob.size / 1024))} KB)`;
+            $('#pdf-fertig').hidden = false;
+            knopf.textContent = 'PDF neu erstellen';
+        } catch (err) {
+            console.error(err); alert(`PDF konnte nicht erstellt werden: ${err.message}`);
+            knopf.textContent = 'PDF erstellen';
+        }
+        knopf.disabled = false;
+    };
+    // Die drei Knöpfe teilen sofort (Apple erlaubt Teilen nur direkt nach dem Antippen)
+    $('#pdf-mail').onclick = () => {
+        const a = aktuell.alarm || {};
+        const betreff = `Einsatzbericht ${a.sw || ''} vom ${datum(aktuell.angelegt)}`.replace(/\s+/g, ' ').trim();
+        const text = [`${betreff}, ${uhr(aktuell.angelegt)} Uhr`, a.enr ? `Einsatznummer ${a.enr}` : '', a.adr ? `Einsatzort: ${a.so ? `${a.so}, ` : ''}${a.adr}` : '', '', 'Der Bericht ist als PDF angehängt.'].filter((x, i) => x || i === 3).join('\n');
+        teileDatei(pdf.blob, pdf.name, { title: betreff, text });
+    };
+    $('#pdf-ansehen').onclick = () => {
+        const url = URL.createObjectURL(pdf.blob);
+        const l = document.createElement('a');
+        l.href = url; l.target = '_blank'; l.rel = 'noopener';
+        document.body.appendChild(l); l.click(); l.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5 * 60 * 1000);
+    };
+    $('#pdf-teilen').onclick = () => teileDatei(pdf.blob, pdf.name);
     $('#senden').onclick = () => sendeStand(aktuell);
     $('#holen').onchange = async (ev) => {
         const f = ev.target.files[0];
@@ -1121,15 +1159,34 @@ async function mehr(e, el) {
     };
 }
 
-async function teileDatei(blob, name) {
+async function teileDatei(blob, name, extra) {
     const datei = new File([blob], name, { type: blob.type });
+    const daten = { files: [datei], title: (extra && extra.title) || name };
+    if (extra && extra.text) daten.text = extra.text;
     if (navigator.canShare && navigator.canShare({ files: [datei] })) {
-        try { await navigator.share({ files: [datei], title: name }); return; } catch (err) { if (err.name === 'AbortError') return; }
+        try { await navigator.share(daten); return; } catch (err) {
+            if (err.name === 'AbortError') return;
+            // iPadOS erlaubt Teilen nur unmittelbar nach dem Antippen. Dauerte das Erstellen zu lange: Knopf anbieten.
+            if (err.name === 'NotAllowedError') { bieteTeilenAn(daten, name); return; }
+        }
     }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+function bieteTeilenAn(daten, name) {
+    const alt = $('#teilen-bereit');
+    if (alt) alt.remove();
+    const d = document.createElement('div');
+    d.id = 'teilen-bereit';
+    d.className = 'teilen-bereit';
+    d.innerHTML = `<span>${esc(name)} ist fertig.</span><button class="knopf">Jetzt teilen</button><button class="knopf zweit">Schließen</button>`;
+    document.body.appendChild(d);
+    const [teilen, zu] = $$('button', d);
+    teilen.onclick = async () => { d.remove(); try { await navigator.share(daten); } catch (err) { /* abgebrochen */ } };
+    zu.onclick = () => d.remove();
 }
 
 function ladeSkript(src) {
@@ -1335,7 +1392,7 @@ async function erstellePdf(e) {
         doc.text(pdfText(`Erstellt ${datum(Date.now())} ${uhr(Date.now())}${geraet ? ` auf ${geraet}` : ''} · Seite ${i} von ${n}`), L0, hoch - 5);
     }
     const name = `Einsatzbericht ${datum(e.angelegt)} ${a.sw || ''}.pdf`.replace(/[^\wäöüÄÖÜß .-]/g, '').replace(/\s+/g, ' ');
-    await teileDatei(doc.output('blob'), name);
+    return { blob: doc.output('blob'), name };
 }
 
 // ---------- Neuer Einsatz von Hand ----------
@@ -1381,6 +1438,7 @@ async function zeigeEinrichtung() {
     const aufbewahrung = (await DB.einst('aufbewahrungTage')) || 0;
     const rolle = (await DB.einst('rolle')) || 'fuehrung';
     const wach = (await DB.einst('wachBleiben')) !== false;
+    const design = (await DB.einst('design')) || 'auto';
     const vorlage = (await DB.einst('vorlage')) || [];
     const tresor = vorlage.length ? false : await tresorVorhanden();
     const abo = await aboHolen().catch(() => null);
@@ -1423,6 +1481,9 @@ async function zeigeEinrichtung() {
                     <button type="button" class="chip${rolle === 'fuehrung' ? ' an' : ''}" data-rolle="fuehrung">Führungs-iPad (ELW)</button>
                     <button type="button" class="chip${rolle === 'weiteres' ? ' an' : ''}" data-rolle="weiteres">Weiteres iPad</button></div>
                     <small>Das Führungs-iPad führt die Lage. Weitere iPads schicken ihren Stand per AirDrop dorthin (Einsatz → Export).</small></div>
+                <div class="feld"><span>Darstellung</span><div class="chips">
+                    ${[['auto', 'Automatisch (wie iPad)'], ['hell', 'Hell'], ['dunkel', 'Dunkel']].map(([k, l]) => `<button type="button" class="chip${design === k ? ' an' : ''}" data-design="${k}">${l}</button>`).join('')}</div>
+                    <small>Dunkel blendet nachts im Fahrzeug weniger. Karte und Arbeitsblatt bleiben hell, damit sie lesbar sind.</small></div>
                 <div class="feld"><span>Bildschirm</span><div class="chips">
                     <button type="button" class="chip${wach ? ' an' : ''}" id="e-wach">Bleibt an, solange ein offener Einsatz angezeigt wird</button></div>
                     <small>${'wakeLock' in navigator ? 'Gilt, solange die App im Vordergrund ist. Ist der Einsatz abgeschlossen, sperrt sich das iPad wieder normal.' : 'Wird auf diesem Gerät bzw. dieser iPadOS-Version nicht unterstützt.'}</small></div>
@@ -1501,6 +1562,13 @@ async function zeigeEinrichtung() {
             location.hash = `#/e/${encodeURIComponent(r.id)}/uebersicht`;
         } catch (err) { alert(`Datei konnte nicht eingelesen werden: ${err.message}`); }
     };
+    $$('[data-design]').forEach((b) => {
+        b.onclick = async () => {
+            await DB.setzeEinst('design', b.dataset.design);
+            setzeDesign(b.dataset.design);
+            $$('[data-design]').forEach((x) => x.classList.toggle('an', x === b));
+        };
+    });
     $('#e-wach').onclick = async () => {
         const an = !$('#e-wach').classList.contains('an');
         await DB.setzeEinst('wachBleiben', an);
@@ -1582,6 +1650,15 @@ async function bildschirmAn() {
     } catch (err) { wachSperre = null; /* z. B. Energiesparmodus: dann eben nicht */ }
 }
 
+/** Hell / Dunkel / automatisch. Wird zusätzlich im Browser-Speicher gemerkt, damit die App ohne Aufblitzen startet. */
+function setzeDesign(d) {
+    if (d === 'hell' || d === 'dunkel') document.documentElement.dataset.design = d; else delete document.documentElement.dataset.design;
+    try { localStorage.setItem('ffrDesign', d || 'auto'); } catch (err) { /* egal */ }
+    const dunkel = d === 'dunkel' || (d !== 'hell' && matchMedia('(prefers-color-scheme: dark)').matches);
+    const m = document.querySelector('meta[name="theme-color"]');
+    if (m) m.content = dunkel ? '#121110' : '#b71c1c';
+}
+
 async function zeigeRolle() {
     const r = (await DB.einst('rolle')) || 'fuehrung';
     const h = $('#seite h1');
@@ -1634,6 +1711,7 @@ async function start() {
     document.addEventListener('visibilitychange', () => { if (!document.hidden) ladeListe(); bildschirmAn(); });
     await aufraeumen().catch(() => {});
     zeigeRolle();
+    setzeDesign((await DB.einst('design')) || 'auto');
     await ladeListe();
     window.addEventListener('hashchange', route);
     route();

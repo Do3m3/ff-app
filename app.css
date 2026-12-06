@@ -16,9 +16,11 @@
     --unten: env(safe-area-inset-bottom, 0px);
     color-scheme: light dark;
 }
+:root[data-design="hell"] { color-scheme: light; }
+:root[data-design="dunkel"] { color-scheme: dark; }
 
 @media (prefers-color-scheme: dark) {
-    :root {
+    :root:not([data-design="hell"]) {
         --hg: #121110;
         --flaeche: #1e1c1a;
         --flaeche2: #2a2724;
@@ -30,6 +32,17 @@
         --schatten: none;
     }
 }
+:root[data-design="dunkel"] {
+        --hg: #121110;
+        --flaeche: #1e1c1a;
+        --flaeche2: #2a2724;
+        --text: #f1ede8;
+        --text2: #aaa39b;
+        --linie: #3a3632;
+        --rot: #ef5350;
+        --fokus: #64b5f6;
+        --schatten: none;
+    }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -118,9 +131,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .marke.neu { background: var(--rot); color: #fff; }
 .marke.ab { background: #e0f0e1; color: var(--gruen); }
 @media (prefers-color-scheme: dark) {
-    .marke.test { background: #4a3c00; color: #ffe08a; }
-    .marke.ab { background: #1b3b1d; color: #a5d6a7; }
+    :root:not([data-design="hell"]) .marke.test { background: #4a3c00; color: #ffe08a; }
+    :root:not([data-design="hell"]) .marke.ab { background: #1b3b1d; color: #a5d6a7; }
 }
+:root[data-design="dunkel"] .marke.test { background: #4a3c00; color: #ffe08a; }
+:root[data-design="dunkel"] .marke.ab { background: #1b3b1d; color: #a5d6a7; }
 
 .knopf {
     display: inline-flex;
@@ -218,9 +233,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
     padding: 10px 12px;
 }
 @media (prefers-color-scheme: dark) {
-    .warnung { background: #3b1414; color: #ffb4ab; border-color: #5c2020; }
-    .info { background: #10273d; color: #b6d6f5; border-color: #1e3d5c; }
+    :root:not([data-design="hell"]) .warnung { background: #3b1414; color: #ffb4ab; border-color: #5c2020; }
+    :root:not([data-design="hell"]) .info { background: #10273d; color: #b6d6f5; border-color: #1e3d5c; }
 }
+:root[data-design="dunkel"] .warnung { background: #3b1414; color: #ffb4ab; border-color: #5c2020; }
+:root[data-design="dunkel"] .info { background: #10273d; color: #b6d6f5; border-color: #1e3d5c; }
 .liste-punkte { margin: 0; padding-left: 18px; }
 .liste-punkte li + li { margin-top: 4px; }
 
@@ -398,3 +415,13 @@ table.tab input { min-height: 40px; }
 .foto figcaption input { min-height: 36px; padding: 4px 8px; font-size: 15px; }
 .foto-gross { position: fixed; inset: 0; z-index: 3000; background: rgba(0, 0, 0, .92); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: calc(12px + var(--oben)) 12px calc(12px + var(--unten)); }
 .foto-gross img { max-width: 100%; max-height: calc(100% - 64px); object-fit: contain; }
+
+/* Teilen nachreichen, wenn iPadOS das Teilen nach langem Erstellen nicht mehr erlaubt */
+.teilen-bereit {
+    position: fixed; z-index: 2500; left: 50%; bottom: calc(24px + var(--unten)); transform: translateX(-50%);
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center;
+    background: var(--flaeche); color: var(--text); border: 1px solid var(--linie); border-radius: 14px; padding: 12px 14px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .25); max-width: 92vw;
+}
+/* Arbeitsblatt bleibt im Dunkelmodus weiß hinterlegt (Vorlage ist ein Papierformular) */
+.zb-flaeche { background: #fff; }
