@@ -1,10 +1,11 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.7.3';
+const APP_VERSION = '1.7.4';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
+const LISTE_KNOPF = '<span class="schmal">‹ Liste</span><span class="breit">☰ Einsätze</span>';
 const KARTEN_TEXTE = ['EL', 'BR', 'Hydrant', 'Wasserentnahme', 'Gefahr', 'Absperrung', 'Sammelplatz', 'Patientenablage', 'Atemschutz'];
 
 // ---------- Hilfen ----------
@@ -142,7 +143,7 @@ function kopf(e, tab) {
     const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['rea', 'Reanimation'], ['prot', 'Protokoll'], ['fotos', 'Fotos'], ['mehr', 'Export']];
     return `<div class="kopf">
         <div class="zeile">
-            <a class="knopf zweit klein zurueck" href="#/">‹ Liste</a>
+            <a class="knopf zweit klein zurueck" href="#/">${LISTE_KNOPF}</a>
             <div class="titel">
                 <h1>${esc(a.sw || 'Ohne Stichwort')} ${e.test ? '<span class="marke test">Test</span>' : ''}</h1>
                 <div class="unter">${datum(e.angelegt)} · ${uhr(e.angelegt)} Uhr${a.enr ? ` · ENR ${esc(a.enr)}` : ''}${e.abgeschlossen ? ' · abgeschlossen' : ''}</div>
@@ -2204,7 +2205,7 @@ async function erstellePdf(e) {
 
 // ---------- Neuer Einsatz von Hand ----------
 function zeigeNeu() {
-    $('#haupt').innerHTML = `<div class="kopf"><div class="zeile"><a class="knopf zweit klein zurueck" href="#/">‹ Liste</a><div class="titel"><h1>Einsatz von Hand anlegen</h1></div></div><div style="height:10px"></div></div>
+    $('#haupt').innerHTML = `<div class="kopf"><div class="zeile"><a class="knopf zweit klein zurueck" href="#/">${LISTE_KNOPF}</a><div class="titel"><h1>Einsatz von Hand anlegen</h1></div></div><div style="height:10px"></div></div>
     <div class="inhalt"><section class="karte-box"><div class="formular">
         <label class="feld ganz"><span>Stichwort</span><input id="n-sw" placeholder="z. B. Feuer klein"></label>
         <label class="feld ganz"><span>Adresse / Einsatzort</span><input id="n-adr"></label>
@@ -2261,7 +2262,7 @@ async function zeigeEinrichtung() {
     const code = abo ? JSON.stringify({ endpoint: abo.endpoint, keys: abo.toJSON().keys }) : '';
     const aboGeaendert = await DB.einst('aboGeaendert');
 
-    $('#haupt').innerHTML = `<div class="kopf"><div class="zeile"><a class="knopf zweit klein zurueck" href="#/">‹ Liste</a><div class="titel"><h1>Einrichtung</h1><div class="unter">Version ${APP_VERSION}</div></div></div><div style="height:10px"></div></div>
+    $('#haupt').innerHTML = `<div class="kopf"><div class="zeile"><a class="knopf zweit klein zurueck" href="#/">${LISTE_KNOPF}</a><div class="titel"><h1>Einrichtung</h1><div class="unter">Version ${APP_VERSION}</div></div></div><div style="height:10px"></div></div>
     <div class="inhalt schritte">
         ${aboGeaendert ? '<div class="warnung" style="margin-bottom:12px">Das iPad hat einen neuen Geräte-Code bekommen. Bitte unten neu registrieren und den neuen Code im Adapter eintragen.</div>' : ''}
         <section class="karte-box schritt ${istApp() ? 'ok' : ''}">
@@ -2482,6 +2483,20 @@ async function bildschirmAn() {
 }
 
 /** Hell / Dunkel / automatisch. Wird zusätzlich im Browser-Speicher gemerkt, damit die App ohne Aufblitzen startet. */
+// ---------- Einsatzliste links ein- und ausklappen (nur auf breiten Bildschirmen) ----------
+const breit = () => window.matchMedia('(min-width: 821px)').matches;
+function setzeListeZu(zu) {
+    document.documentElement.classList.toggle('liste-zu', zu);
+    try { localStorage.setItem('ffrListeZu', zu ? '1' : '0'); } catch (err) { /* egal */ }
+    // Karte und Zeichenblatt an die neue Breite anpassen
+    setTimeout(() => window.dispatchEvent(new Event('resize')), 30);
+}
+document.addEventListener('click', (ev) => {
+    if (ev.target.closest('#seite-zu')) { setzeListeZu(true); return; }
+    const z = ev.target.closest('.kopf .zurueck');
+    if (z && breit() && document.documentElement.classList.contains('liste-zu')) { ev.preventDefault(); setzeListeZu(false); }
+});
+
 function setzeDesign(d) {
     if (d === 'hell' || d === 'dunkel') document.documentElement.dataset.design = d; else delete document.documentElement.dataset.design;
     try { localStorage.setItem('ffrDesign', d || 'auto'); } catch (err) { /* egal */ }
@@ -2505,6 +2520,8 @@ async function aufraeumen() {
 }
 
 async function start() {
+    // Ansicht sofort richtig (Liste oder Einsatz), bevor die Daten geladen sind – kein Aufblitzen der Liste
+    document.body.classList.toggle('detail', /^#\/?(e|einrichtung|neu)\b/.test(location.hash));
     if ('serviceWorker' in navigator) {
         try {
             const reg = await navigator.serviceWorker.register('sw.js');

@@ -459,3 +459,17 @@ table.tab input { min-height: 40px; }
 .dlg { background: var(--flaeche); color: var(--text); border-radius: 16px; padding: 16px 18px; width: min(720px, 100%); max-height: 100%; overflow: auto; box-shadow: 0 10px 40px rgba(0, 0, 0, .3); }
 .dlg-kopf { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
 .dlg-kopf h2 { margin: 0; font-size: 18px; }
+
+/* Einsatzliste einklappen (nur breite Bildschirme; schmal gibt es ohnehin Liste ODER Einsatz) */
+.zurueck .breit { display: none; }
+.seite-fuss { display: none; padding: 8px 8px calc(8px + var(--unten)); border-top: 1px solid var(--linie); }
+.seite-fuss .knopf { width: 100%; }
+@media (min-width: 821px) {
+    .seite-fuss { display: block; }
+    #liste { padding-bottom: 8px; }
+    html.liste-zu body.detail #app { grid-template-columns: 1fr; }
+    html.liste-zu body.detail #seite { display: none; }
+    html.liste-zu body.detail .kopf .zurueck { display: inline-flex; }
+    html.liste-zu body.detail .kopf .zurueck .schmal { display: none; }
+    html.liste-zu body.detail .kopf .zurueck .breit { display: inline; }
+}
