@@ -72,7 +72,7 @@ async function uebernimmEinsatz(n) {
     const vorhanden = await DB.hole(id);
     if (!vorhanden) {
         await DB.speichere({
-            id, quelle: 'push', test: n.t === 1, alarm: n, angelegt: jetzt, geaendert: jetzt,
+            id, quelle: 'push', test: n.t === 1, alarm: n, angelegt: jetzt, geaendert: jetzt, letzterAlarm: jetzt,
             verlauf: [{ zeit: jetzt, text: `Alarm empfangen: ${n.sw || 'ohne Stichwort'}` }],
             vorgang: [], blatt: {}, karte: { elemente: [] }, kraefte: [], abgeschlossen: false,
         });
@@ -88,7 +88,12 @@ async function uebernimmEinsatz(n) {
         } else {
             e.verlauf.push({ zeit: jetzt, text: 'Einsatzdaten aktualisiert' });
         }
+        if (e.abgeschlossen) {
+            e.abgeschlossen = false;
+            e.verlauf.push({ zeit: jetzt, text: 'Erneut alarmiert – Einsatz wieder geöffnet' });
+        }
         e.alarm = n;
+        e.letzterAlarm = jetzt; // Liste: aktualisierte Einsätze nach oben
         return e;
     });
     return { id, neu: false, erhoeht };

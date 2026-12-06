@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.7.2';
+const APP_VERSION = '1.7.3';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -58,7 +58,8 @@ let karte = null;   // Leaflet-Karte
 const speicherTimer = {};
 
 async function ladeListe() {
-    einsaetze = (await DB.alle()).sort((a, b) => b.angelegt - a.angelegt);
+    const zeitpunkt = (e) => Math.max(e.angelegt || 0, e.letzterAlarm || 0);
+    einsaetze = (await DB.alle()).sort((a, b) => zeitpunkt(b) - zeitpunkt(a));
     zeigeListe();
 }
 
@@ -71,12 +72,14 @@ function zeigeListe() {
     const aktivId = aktuell && aktuell.id;
     el.innerHTML = einsaetze.map((e) => {
         const a = e.alarm || {};
-        const frisch = Date.now() - e.angelegt < 2 * 60 * 60 * 1000 && !e.abgeschlossen;
+        const zuletzt = Math.max(e.angelegt || 0, e.letzterAlarm || 0);
+        const frisch = Date.now() - zuletzt < 2 * 60 * 60 * 1000 && !e.abgeschlossen;
+        const aktualisiert = e.letzterAlarm && e.letzterAlarm - e.angelegt > 60 * 1000 ? ` · neu alarmiert ${datum(e.letzterAlarm) === datum(e.angelegt) ? '' : `${datum(e.letzterAlarm)} `}${uhr(e.letzterAlarm)} Uhr` : '';
         return `<a class="eintrag${e.id === aktivId ? ' aktiv' : ''}" href="#/e/${encodeURIComponent(e.id)}/uebersicht">
             <div class="sw">${esc(a.sw || 'Ohne Stichwort')}
                 ${e.test ? '<span class="marke test">Test</span>' : ''}
                 ${e.abgeschlossen ? '<span class="marke ab">Abgeschlossen</span>' : (frisch ? '<span class="marke neu">Aktuell</span>' : '')}</div>
-            <div class="zeit">${datum(e.angelegt)} · ${uhr(e.angelegt)} Uhr${e.quelle === 'manuell' ? ' · von Hand' : ''}</div>
+            <div class="zeit">${datum(e.angelegt)} · ${uhr(e.angelegt)} Uhr${aktualisiert}${e.quelle === 'manuell' ? ' · von Hand' : ''}</div>
             <div class="ort">${esc(a.so || a.obj || a.adr || '')}</div>
         </a>`;
     }).join('');
@@ -2230,6 +2233,11 @@ function zeigeNeu() {
 }
 
 // ---------- Einrichtung ----------
+/** Kurze Kennung aus dem Geräte-Code (letzte 6 Zeichen der Push-Adresse) – gleiche Berechnung wie im Adapter */
+function geraeteKennung(endpoint) {
+    return String(endpoint || '').replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase();
+}
+
 async function aboHolen() {
     if (!('serviceWorker' in navigator)) return null;
     const reg = await navigator.serviceWorker.ready;
@@ -2275,6 +2283,7 @@ async function zeigeEinrichtung() {
         <section class="karte-box schritt ${code ? 'ok' : ''}">
             <h2>Geräte-Code in den Adapter eintragen</h2>
             ${code ? `<p>Diesen Code im Adapter in die Tabelle „Geräte“ einfügen, speichern und den Test-Einsatz senden.</p>
+                <p>Kennung dieses Geräts: <b class="code">${esc(geraeteKennung(abo.endpoint))}</b><br><span class="klein-text">Im Adapter (Reiter iPad-Push, Status der Geräte) muss genau ein Gerät diese Kennung haben. Steht sie dort nicht, ist ein alter Code eingetragen.</span></p>
                 <textarea class="code" readonly id="e-code" rows="5">${esc(code)}</textarea>
                 <div class="reihe mt"><button class="knopf zweit" id="e-kopieren">Kopieren</button><button class="knopf zweit" id="e-teilen">Teilen (AirDrop, Notiz …)</button></div>`
         : '<p class="klein-text">Erscheint nach der Registrierung.</p>'}
