@@ -1,10 +1,9 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
-const ARTEN = ['Führung', 'Organisation / Kommunikation', 'Rückmeldung / Notiz', 'Maßnahme'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
 const KARTEN_TEXTE = ['EL', 'BR', 'Hydrant', 'Wasserentnahme', 'Gefahr', 'Absperrung', 'Sammelplatz', 'Patientenablage', 'Atemschutz'];
 
@@ -435,46 +434,119 @@ function karteTab(e, el) {
     }, true);
 }
 
-// ---------- Ablauf: Kräfte und Führungsvorgang ----------
+// ---------- Ablauf: Führungskreislauf (FwDV 100), Notizen, Kräfte ----------
+const BEDROHT = ['Menschen', 'Tiere', 'Umwelt', 'Sachwerte', 'Mannschaft', 'Gerät'];
+const GEFAHREN = ['Atemgifte', 'Angstreaktion', 'Ausbreitung', 'Atomare Strahlung', 'Chemische Stoffe', 'Erkrankung / Verletzung', 'Explosion', 'Elektrizität', 'Einsturz'];
+const PRIOS = ['hoch', 'mittel', 'niedrig'];
+
+/** Ältere Einträge (vor 1.5) einordnen: "Rückmeldung / Notiz" = Notiz, alles andere = Führungsvorgang */
+const istNotiz = (v) => v.typ === 'notiz' || (!v.typ && v.art === 'Rückmeldung / Notiz');
+/** Früher automatisch erzeugte Ankunftsmeldungen ("HLF an Einsatzstelle") werden nicht mehr angezeigt */
+const istAltAnkunft = (v) => !v.typ && v.art === 'Rückmeldung / Notiz' && v.erledigt === true && / an Einsatzstelle$/.test(v.text || '');
+const fvListe = (e) => (e.vorgang || []).filter((v) => !istNotiz(v));
+const notizListe = (e) => (e.vorgang || []).filter((v) => istNotiz(v) && !istAltAnkunft(v));
+
+/** Text eines Führungsvorgangs für Liste und PDF */
+function fvTeile(v) {
+    if (!v.typ) return { lage: '', gefahr: '', beurteilung: '', entschluss: v.text || '', befehl: '' };
+    const b = v.befehl || {};
+    const befehl = [['Einheit', b.einheit], ['Auftrag', b.auftrag], ['Mittel', b.mittel], ['Ziel', b.ziel], ['Weg', b.weg]]
+        .filter(([, w]) => w).map(([l, w]) => `${l}: ${w}`).join(' · ');
+    return {
+        lage: [(v.bedroht || []).join(', '), v.wer, v.wo ? `Wo: ${v.wo}` : ''].filter((x) => x).join(' – '),
+        gefahr: [(v.gefahr || []).join(', '), v.wirkung].filter((x) => x).join(' – '),
+        beurteilung: v.beurteilung || '',
+        entschluss: v.entschluss || '',
+        befehl,
+    };
+}
+
 function ablauf(e, el) {
     if (!Array.isArray(e.kraefte) || (e.kraefte.length === 0 && !e.kraefteBearbeitet)) {
         const fz = aaoListe((e.alarm || {}).aao).map((n) => ({ id: neueId(), name: n, ankunft: null }));
         if (fz.length) { e.kraefte = fz; aendere((d) => { d.kraefte = fz; return d; }, true); }
     }
-    const jetzt = new Date();
+    const jetztHM = () => { const n = new Date(); return `${z2(n.getHours())}:${z2(n.getMinutes())}`; };
+    const chips = (gruppe, liste, mehrfach) => `<div class="chips">${liste.map((o) => `<button type="button" class="chip" data-fk-${mehrfach ? 'mehr' : 'wahl'}="${gruppe}" data-wert="${esc(o)}">${esc(o)}</button>`).join('')}</div>`;
     el.innerHTML = `
-        <section class="karte-box">
-            <h3>Neuer Eintrag Führungsvorgang</h3>
-            <div class="eingabe-vorgang">
-                <input type="time" id="v-zeit" value="${z2(jetzt.getHours())}:${z2(jetzt.getMinutes())}" aria-label="Uhrzeit">
-                <select id="v-art" aria-label="Art">${ARTEN.map((a) => `<option>${esc(a)}</option>`).join('')}</select>
-                <textarea id="v-text" class="ganz" placeholder="Was ist passiert, was wurde veranlasst?"></textarea>
-                <div class="reihe ganz">
-                    ${SCHNELL.map((s) => `<button class="chip" data-schnell="${esc(s)}">${esc(s)}</button>`).join('')}
-                </div>
-                <div class="reihe ganz">
-                    <select id="v-prio" style="width:auto" aria-label="Priorität"><option value="">Priorität –</option><option>hoch</option><option>mittel</option><option>niedrig</option></select>
-                    <span style="flex:1"></span>
-                    <button class="knopf" id="v-add">Eintragen</button>
-                </div>
-            </div>
+        <section class="karte-box fk" id="fk-form">
+            <div class="reihe" style="justify-content:space-between"><h3 style="margin:0">Führungskreislauf – neuer Durchlauf</h3>
+                <label class="reihe klein-text">Uhrzeit <input type="time" id="fk-zeit" value="${jetztHM()}" style="width:auto"></label></div>
+            <div class="fk-schritt fk-1"><div class="fk-kopf"><span class="fk-nr">1</span>Lagefeststellung <small>Erkundung / Kontrolle</small></div>
+                <div class="formular">
+                    <div class="feld ganz"><span>Bedroht</span>${chips('bedroht', BEDROHT, true)}</div>
+                    <label class="feld"><span>Wer / Was?</span><input id="fk-wer" placeholder="z. B. 2 Personen im 1. OG"></label>
+                    <label class="feld"><span>Wo?</span><input id="fk-wo" placeholder="z. B. Treppenraum, Rückseite"></label>
+                    <div class="feld ganz"><span>Gefahr (Gefahrenmatrix)</span>${chips('gefahr', GEFAHREN, true)}</div>
+                    <label class="feld ganz"><span>Wirkung / Lage</span><input id="fk-wirkung" placeholder="z. B. Rauch breitet sich ins DG aus"></label>
+                </div></div>
+            <div class="fk-schritt fk-2"><div class="fk-kopf"><span class="fk-nr">2</span>Planung <small>Beurteilung / Entschluss</small></div>
+                <div class="formular">
+                    <div class="feld ganz"><span>Priorität</span>${chips('prio', PRIOS, false)}</div>
+                    <label class="feld ganz"><span>Beurteilung (Möglichkeiten, Abwägung)</span><input id="fk-beurteilung"></label>
+                    <label class="feld ganz"><span>Entschluss / Maßnahme</span><input id="fk-entschluss" placeholder="z. B. Menschenrettung über Drehleiter"></label>
+                </div></div>
+            <div class="fk-schritt fk-3"><div class="fk-kopf"><span class="fk-nr">3</span>Befehlsgebung <small>Einheit – Auftrag – Mittel – Ziel – Weg</small></div>
+                <div class="formular">
+                    <label class="feld ganz"><span>Einheit</span><input id="fk-einheit"><div class="chips mt" id="fk-einheiten"></div></label>
+                    <label class="feld ganz"><span>Auftrag</span><input id="fk-auftrag"></label>
+                    <label class="feld"><span>Mittel</span><input id="fk-mittel"></label>
+                    <label class="feld"><span>Ziel</span><input id="fk-ziel"></label>
+                    <label class="feld ganz"><span>Weg</span><input id="fk-weg"></label>
+                </div></div>
+            <div class="reihe" style="justify-content:flex-end"><button class="knopf zweit" id="fk-leeren">Leeren</button><button class="knopf" id="fk-add">Eintragen</button></div>
         </section>
-        <section class="karte-box"><h3>Führungsvorgang</h3><div id="v-liste"></div></section>
+        <section class="karte-box"><h3>Führungsvorgang</h3><p class="klein-text" style="margin-top:0">Offene Punkte nach Priorität. Abhaken = Kontrolle mit Uhrzeit. „Lage neu“ startet den nächsten Durchlauf mit den Angaben dieser Zeile.</p><div id="v-liste"></div></section>
+        <section class="karte-box">
+            <h3>Rückmeldungen / Benachrichtigungen / Notizen</h3>
+            <div class="eingabe-vorgang">
+                <input type="time" id="n-zeit" value="${jetztHM()}" aria-label="Uhrzeit">
+                <input id="n-text" placeholder="z. B. Rückmeldung Leitstelle, Polizei vor Ort">
+                <div class="reihe ganz">${SCHNELL.map((s) => `<button class="chip" data-schnell="${esc(s)}">${esc(s)}</button>`).join('')}<span style="flex:1"></span><button class="knopf" id="n-add">Eintragen</button></div>
+            </div>
+            <div id="n-liste" class="mt"></div>
+        </section>
         <section class="karte-box"><h3>Kräfte</h3><div id="k-liste"></div>
             <div class="mit-knopf mt"><input id="k-neu" placeholder="Fahrzeug oder Einheit hinzufügen (z. B. REK-01-HLF20-1)"><button class="knopf zweit" id="k-add">Hinzufügen</button></div>
         </section>
-        <section class="karte-box"><h3>Automatisches Protokoll</h3>
-            ${(e.verlauf || []).map((v) => `<div class="fz"><span class="name">${uhr(v.zeit)}</span><span class="zeit">${esc(v.text)}</span></div>`).join('') || '<div class="klein-text">Leer</div>'}
-        </section>`;
+        <section class="karte-box"><h3>Automatisches Protokoll</h3><div id="p-liste"></div></section>`;
+
+    const form = $('#fk-form');
+    const wahl = { bedroht: [], gefahr: [], prio: '' };
+    const zeigeChips = () => {
+        $$('[data-fk-mehr]', form).forEach((c) => c.classList.toggle('an', wahl[c.dataset.fkMehr].includes(c.dataset.wert)));
+        $$('[data-fk-wahl]', form).forEach((c) => c.classList.toggle('an', wahl[c.dataset.fkWahl] === c.dataset.wert));
+    };
+    const zeigeEinheiten = () => {
+        $('#fk-einheiten').innerHTML = (aktuell.kraefte || []).map((k) => `<button type="button" class="chip" data-fk-einheit="${esc(k.name)}">${esc(k.name)}</button>`).join('');
+    };
+    const leereForm = () => {
+        ['wer', 'wo', 'wirkung', 'beurteilung', 'entschluss', 'einheit', 'auftrag', 'mittel', 'ziel', 'weg'].forEach((k) => { $(`#fk-${k}`).value = ''; });
+        wahl.bedroht = []; wahl.gefahr = []; wahl.prio = '';
+        $('#fk-zeit').value = jetztHM();
+        zeigeChips();
+    };
+    const prioRang = (p) => { const i = PRIOS.indexOf(p); return i < 0 ? 9 : i; };
 
     const zeigeVorgang = () => {
-        const v = (aktuell.vorgang || []).slice().sort((x, y) => x.zeit.localeCompare(y.zeit));
-        $('#v-liste').innerHTML = v.length ? `<table class="tab"><thead><tr><th>Zeit</th><th>Art</th><th>Eintrag</th><th>Prio</th><th>erl.</th><th></th></tr></thead><tbody>
-            ${v.map((x) => `<tr class="${x.erledigt ? 'erledigt' : ''}"><td class="z">${esc(x.zeit)}</td><td class="klein-text">${esc(x.art)}</td>
-                <td class="wert">${esc(x.text)}</td><td class="${x.prio === 'hoch' ? 'prio-hoch' : ''}">${esc(x.prio || '')}</td>
-                <td class="k"><input type="checkbox" class="haken" data-erl="${x.id}" ${x.erledigt ? 'checked' : ''} aria-label="erledigt"></td>
-                <td class="k"><button class="mini" data-del="${x.id}" aria-label="Löschen">✕</button></td></tr>`).join('')}
-            </tbody></table>` : '<div class="klein-text">Noch keine Einträge.</div>';
+        const v = fvListe(aktuell).slice().sort((x, y) => (!!x.erledigt - !!y.erledigt) || (x.erledigt ? 0 : prioRang(x.prio) - prioRang(y.prio)) || x.zeit.localeCompare(y.zeit));
+        $('#v-liste').innerHTML = v.length ? `<table class="tab fk-tab"><thead><tr><th>Zeit</th><th>Lage (bedroht, Wer/Was, Wo)</th><th>Gefahr / Wirkung</th><th>Prio</th><th>Entschluss / Befehl</th><th>Kontrolle</th></tr></thead><tbody>
+            ${v.map((x) => {
+        const t = fvTeile(x);
+        return `<tr class="${x.erledigt ? 'erledigt' : ''}"><td class="z">${esc(x.zeit)}</td>
+                <td class="wert">${x.von ? `<span class="marke">${esc(x.von)}</span> ` : ''}${esc(t.lage) || '–'}</td>
+                <td class="wert">${esc(t.gefahr)}</td>
+                <td class="${x.prio === 'hoch' ? 'prio-hoch' : ''}">${esc(x.prio || '')}</td>
+                <td class="wert">${t.beurteilung ? `<span class="klein-text">${esc(t.beurteilung)}</span><br>` : ''}${esc(t.entschluss)}${t.befehl ? `<br><span class="klein-text">${esc(t.befehl)}</span>` : ''}</td>
+                <td class="k"><div class="reihe" style="gap:6px;flex-wrap:nowrap"><input type="checkbox" class="haken" data-erl="${x.id}" ${x.erledigt ? 'checked' : ''} aria-label="erledigt">
+                    <span class="klein-text">${x.erledigt && x.erledigtZeit ? esc(x.erledigtZeit) : ''}</span>
+                    <button class="mini" data-neu="${x.id}" title="Lage neu feststellen">Lage neu</button>
+                    <button class="mini" data-del="${x.id}" aria-label="Löschen">✕</button></div></td></tr>`;
+    }).join('')}</tbody></table>` : '<div class="klein-text">Noch kein Durchlauf eingetragen.</div>';
+    };
+    const zeigeNotizen = () => {
+        const n = notizListe(aktuell).slice().sort((x, y) => x.zeit.localeCompare(y.zeit));
+        $('#n-liste').innerHTML = n.length ? n.map((x) => `<div class="fz"><span class="name">${esc(x.zeit)}</span><span class="zeit wert" style="color:var(--text)">${esc(x.text)}</span><button class="mini" data-del="${x.id}" aria-label="Löschen">✕</button></div>`).join('') : '<div class="klein-text">Noch keine Einträge.</div>';
     };
     const zeigeKraefte = () => {
         const k = aktuell.kraefte || [];
@@ -482,48 +554,78 @@ function ablauf(e, el) {
             <span class="zeit">${f.ankunft ? `an Einsatzstelle ${uhr(f.ankunft)} Uhr` : 'unterwegs / nicht gemeldet'}</span>
             ${f.ankunft ? `<button class="mini" data-k-zurueck="${f.id}">Zurücksetzen</button>` : `<button class="knopf klein" data-k-an="${f.id}">Ankunft</button>`}
             <button class="mini" data-k-del="${f.id}" aria-label="Entfernen">✕</button></div>`).join('') : '<div class="klein-text">Keine Kräfte eingetragen.</div>';
+        zeigeEinheiten();
     };
-    zeigeVorgang(); zeigeKraefte();
-
-    const neuerEintrag = async (text, art) => {
-        const x = { id: neueId(), zeit: $('#v-zeit').value || uhr(Date.now()), art: art || $('#v-art').value, text, prio: $('#v-prio').value, erledigt: false };
-        await aendere((d) => { d.vorgang = [...(d.vorgang || []), x]; return d; }, true);
-        zeigeVorgang();
+    const zeigeProtokoll = () => {
+        $('#p-liste').innerHTML = (aktuell.verlauf || []).map((v) => `<div class="fz"><span class="name">${uhr(v.zeit)}</span><span class="zeit">${esc(v.text)}</span></div>`).join('') || '<div class="klein-text">Leer</div>';
     };
+    zeigeChips(); zeigeVorgang(); zeigeNotizen(); zeigeKraefte(); zeigeProtokoll();
 
     el.addEventListener('click', async (ev) => {
         const b = ev.target.closest('button, input[type=checkbox]');
         if (!b) return;
-        if (b.dataset.schnell) {
-            const t = $('#v-text');
-            t.value = t.value ? `${t.value}\n${b.dataset.schnell}: ` : `${b.dataset.schnell}: `;
-            t.focus();
-        }
-        if (b.id === 'v-add') {
-            const t = $('#v-text').value.trim();
-            if (!t) { toast('Bitte einen Text eingeben'); return; }
-            await neuerEintrag(t);
-            $('#v-text').value = ''; $('#v-prio').value = '';
-            const n = new Date(); $('#v-zeit').value = `${z2(n.getHours())}:${z2(n.getMinutes())}`;
+        if (b.dataset.fkMehr) { const g = b.dataset.fkMehr, w = b.dataset.wert; wahl[g] = wahl[g].includes(w) ? wahl[g].filter((x) => x !== w) : [...wahl[g], w]; zeigeChips(); }
+        if (b.dataset.fkWahl) { const g = b.dataset.fkWahl; wahl[g] = wahl[g] === b.dataset.wert ? '' : b.dataset.wert; zeigeChips(); }
+        if (b.dataset.fkEinheit) { const i = $('#fk-einheit'); i.value = i.value ? `${i.value}, ${b.dataset.fkEinheit}` : b.dataset.fkEinheit; }
+        if (b.id === 'fk-leeren') leereForm();
+        if (b.id === 'fk-add') {
+            const wert = (k) => $(`#fk-${k}`).value.trim();
+            const x = {
+                id: neueId(), typ: 'fv', zeit: $('#fk-zeit').value || jetztHM(),
+                bedroht: wahl.bedroht.slice(), wer: wert('wer'), wo: wert('wo'), gefahr: wahl.gefahr.slice(), wirkung: wert('wirkung'),
+                prio: wahl.prio, beurteilung: wert('beurteilung'), entschluss: wert('entschluss'),
+                befehl: { einheit: wert('einheit'), auftrag: wert('auftrag'), mittel: wert('mittel'), ziel: wert('ziel'), weg: wert('weg') },
+                erledigt: false,
+            };
+            if (!x.wer && !x.wo && !x.bedroht.length && !x.entschluss && !x.befehl.auftrag) { toast('Bitte mindestens Lage oder Entschluss angeben'); return; }
+            await aendere((d) => { d.vorgang = [...(d.vorgang || []), x]; return d; }, true);
+            leereForm(); zeigeVorgang();
             toast('Eingetragen');
         }
         if (b.dataset.erl) {
-            const id = b.dataset.erl, an = b.checked;
-            await aendere((d) => { (d.vorgang || []).forEach((x) => { if (x.id === id) x.erledigt = an; }); return d; }, true);
+            const id = b.dataset.erl, an = b.checked, zeit = jetztHM();
+            await aendere((d) => { (d.vorgang || []).forEach((x) => { if (x.id === id) { x.erledigt = an; x.erledigtZeit = an ? zeit : ''; } }); return d; }, true);
             zeigeVorgang();
+        }
+        if (b.dataset.neu) {
+            const x = (aktuell.vorgang || []).find((y) => y.id === b.dataset.neu);
+            if (x) {
+                leereForm();
+                wahl.bedroht = (x.bedroht || []).slice(); wahl.gefahr = (x.gefahr || []).slice();
+                $('#fk-wer').value = x.wer || ''; $('#fk-wo').value = x.wo || '';
+                zeigeChips();
+                form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                toast('Kontrolle: Lage neu feststellen');
+            }
         }
         if (b.dataset.del && confirm('Eintrag löschen?')) {
             const id = b.dataset.del;
             await aendere((d) => { d.vorgang = (d.vorgang || []).filter((x) => x.id !== id); return d; }, true);
-            zeigeVorgang();
+            zeigeVorgang(); zeigeNotizen();
+        }
+        if (b.dataset.schnell) {
+            const t = $('#n-text');
+            t.value = t.value ? `${t.value}; ${b.dataset.schnell}` : `${b.dataset.schnell}: `;
+            t.focus();
+        }
+        if (b.id === 'n-add') {
+            const text = $('#n-text').value.trim();
+            if (!text) { toast('Bitte einen Text eingeben'); return; }
+            const x = { id: neueId(), typ: 'notiz', zeit: $('#n-zeit').value || jetztHM(), text };
+            await aendere((d) => { d.vorgang = [...(d.vorgang || []), x]; return d; }, true);
+            $('#n-text').value = ''; $('#n-zeit').value = jetztHM();
+            zeigeNotizen();
         }
         if (b.dataset.kAn) {
             const id = b.dataset.kAn, zeit = Date.now();
             const f = (aktuell.kraefte || []).find((x) => x.id === id);
-            await aendere((d) => { (d.kraefte || []).forEach((x) => { if (x.id === id) x.ankunft = zeit; }); d.kraefteBearbeitet = true; return d; }, true);
-            const n = new Date(zeit);
-            await aendere((d) => { d.vorgang = [...(d.vorgang || []), { id: neueId(), zeit: `${z2(n.getHours())}:${z2(n.getMinutes())}`, art: 'Rückmeldung / Notiz', text: `${f ? f.name : 'Fahrzeug'} an Einsatzstelle`, prio: '', erledigt: true }]; return d; }, true);
-            zeigeKraefte(); zeigeVorgang();
+            await aendere((d) => {
+                (d.kraefte || []).forEach((x) => { if (x.id === id) x.ankunft = zeit; });
+                d.kraefteBearbeitet = true;
+                d.verlauf = [...(d.verlauf || []), { zeit, text: `${f ? f.name : 'Fahrzeug'} an Einsatzstelle` }];
+                return d;
+            }, true);
+            zeigeKraefte(); zeigeProtokoll();
         }
         if (b.dataset.kZurueck) {
             const id = b.dataset.kZurueck;
@@ -902,8 +1004,9 @@ function fuehreZusammen(ziel, q, von) {
     // Führungsvorgang
     const ids = new Set((z.vorgang || []).map((x) => x.id));
     for (const v of q.vorgang || []) {
-        if (ids.has(v.id)) { const x = z.vorgang.find((y) => y.id === v.id); if (v.erledigt) x.erledigt = true; continue; }
-        z.vorgang = [...(z.vorgang || []), { ...v, text: `[${von}] ${v.text}` }]; zahl.vorgang++;
+        if (ids.has(v.id)) { const x = z.vorgang.find((y) => y.id === v.id); if (v.erledigt && !x.erledigt) { x.erledigt = true; x.erledigtZeit = v.erledigtZeit || ''; } continue; }
+        if (istAltAnkunft(v)) continue;
+        z.vorgang = [...(z.vorgang || []), v.typ === 'fv' ? { ...v, von: v.von || von } : { ...v, text: `[${von}] ${v.text}` }]; zahl.vorgang++;
     }
     // Kräfte (gleicher Name = gleiches Fahrzeug, frühere Ankunft zählt)
     z.kraefte = z.kraefte || [];
@@ -940,7 +1043,7 @@ function fuehreZusammen(ziel, q, von) {
         for (const sct of BLATT) for (const f of sct.felder) if (f.k === k) label = f.l;
         const notiz = `[${von}] abweichend im Arbeitsblatt – ${label}: ${w}`;
         if ((z.vorgang || []).some((v) => v.text === notiz)) continue; // schon einmal übernommen
-        z.vorgang = [...(z.vorgang || []), { id: neueId(), zeit: uhr(jetzt), art: 'Rückmeldung / Notiz', text: notiz, prio: '', erledigt: false }];
+        z.vorgang = [...(z.vorgang || []), { id: neueId(), typ: 'notiz', zeit: uhr(jetzt), text: notiz }];
         zahl.vorgang++;
     }
     // Alarmdaten: neuerer Stand gewinnt
@@ -1090,7 +1193,7 @@ async function mehr(e, el) {
         <section class="karte-box">
             <h3>Mit anderen iPads</h3>
             ${fuehrung
-        ? '<p>Dieses iPad ist das <b>Führungs-iPad</b>. Andere iPads schicken ihren Stand per AirDrop; die Datei hier einlesen. Neue Einträge, Kräfte, Zeichnungen und Felder werden ergänzt, nichts wird überschrieben. Abweichende Angaben erscheinen als Notiz im Führungsvorgang.</p>'
+        ? '<p>Dieses iPad ist das <b>Führungs-iPad</b>. Andere iPads schicken ihren Stand per AirDrop; die Datei hier einlesen. Neue Einträge, Kräfte, Zeichnungen und Felder werden ergänzt, nichts wird überschrieben. Abweichende Angaben erscheinen unter Rückmeldungen / Notizen.</p>'
         : '<p>Die Lage wird auf dem <b>Führungs-iPad</b> geführt. Mit „Stand senden“ schickst du deine Einträge per AirDrop dorthin (im Teilen-Menü AirDrop und das Führungs-iPad wählen). Auf dem Führungs-iPad wird nichts überschrieben, nur ergänzt.</p>'}
             <div class="reihe">${fuehrung ? holen + senden : senden + holen}</div>
             <p class="klein-text">Die Datei dient auch als Sicherung (z. B. in der Dateien-App speichern).</p>
@@ -1335,11 +1438,24 @@ async function erstellePdf(e) {
         ueberschrift('Kräfte');
         for (const f of e.kraefte) zeile(f.name, f.ankunft ? `an Einsatzstelle ${uhr(f.ankunft)} Uhr` : 'nicht als angekommen gemeldet');
     }
-    if ((e.vorgang || []).length) {
-        ueberschrift('Führungsvorgang');
-        for (const v of e.vorgang.slice().sort((p, q) => p.zeit.localeCompare(q.zeit))) {
-            zeile(`${v.zeit}  ${v.art}`, `${v.text}${v.prio ? `  [Prio ${v.prio}]` : ''}${v.erledigt ? '  (erledigt)' : ''}`);
+    const fv = fvListe(e).slice().sort((p, q) => p.zeit.localeCompare(q.zeit));
+    if (fv.length) {
+        ueberschrift('Führungsvorgang (Führungskreislauf)');
+        for (const v of fv) {
+            const t = fvTeile(v);
+            const zeilen = [
+                t.lage ? `Lage: ${t.lage}` : '', t.gefahr ? `Gefahr/Wirkung: ${t.gefahr}` : '',
+                t.beurteilung ? `Beurteilung: ${t.beurteilung}` : '', t.entschluss ? `Entschluss: ${t.entschluss}` : '',
+                t.befehl ? `Befehl: ${t.befehl}` : '',
+                v.erledigt ? `Kontrolle: erledigt${v.erledigtZeit ? ` ${v.erledigtZeit} Uhr` : ''}` : 'Kontrolle: offen',
+            ].filter((x) => x);
+            zeile(`${v.zeit}${v.prio ? `  Prio ${v.prio}` : ''}${v.von ? `\n[${v.von}]` : ''}`, zeilen.join('\n'));
         }
+    }
+    const notizen = notizListe(e).slice().sort((p, q) => p.zeit.localeCompare(q.zeit));
+    if (notizen.length) {
+        ueberschrift('Rückmeldungen / Benachrichtigungen / Notizen');
+        for (const v of notizen) zeile(v.zeit, v.text);
     }
     for (const s of BLATT) {
         const gefuellt = s.felder.filter((f) => { const w = feldWert(e, f); return Array.isArray(w) ? w.length : String(w).trim(); });

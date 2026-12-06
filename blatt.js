@@ -23,9 +23,7 @@ const BLATT = [
         ],
     },
     {
-        id: 'lage', titel: 'Lage und Führung', felder: [
-            { k: 'werwas', l: 'Wer / Was?', t: 'area' },
-            { k: 'wo', l: 'Wo? (bedrohtes Objekt / Subjekt)', t: 'area' },
+        id: 'lage', titel: 'Lage und Organisation', felder: [
             { k: 'lagebild', l: 'Lagebild (Ordnung des Raumes, Einsatzkräfte)', t: 'area' },
             {
                 k: 'abschnitte', l: 'Aufträge / Führer', t: 'tabelle', spalten: [

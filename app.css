@@ -425,3 +425,13 @@ table.tab input { min-height: 40px; }
 }
 /* Arbeitsblatt bleibt im Dunkelmodus weiß hinterlegt (Vorlage ist ein Papierformular) */
 .zb-flaeche { background: #fff; }
+
+/* Führungskreislauf */
+.fk-schritt { border-left: 4px solid var(--linie); padding: 4px 0 4px 12px; margin: 12px 0; }
+.fk-1 { border-left-color: #1565c0; }
+.fk-2 { border-left-color: #f9a825; }
+.fk-3 { border-left-color: #c62828; }
+.fk-kopf { font-weight: 700; font-size: 16px; display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.fk-kopf small { font-weight: 400; color: var(--text2); font-size: 13px; }
+.fk-nr { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--text); color: var(--hg); font-size: 13px; }
+.fk-tab td { font-size: 14px; }
