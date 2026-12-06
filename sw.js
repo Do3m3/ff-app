@@ -1,0 +1,171 @@
+/* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
+'use strict';
+
+const VERSION = 'ffr-2026-12-06-18';
+const APP = [
+    './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './manifest.webmanifest',
+    './icon-192.png', './icon-512.png', './apple-touch-icon.png',
+    './lib/leaflet/leaflet.js', './lib/leaflet/leaflet.css', './lib/jspdf.umd.min.js',
+    './lib/leaflet/images/layers.png', './lib/leaflet/images/layers-2x.png',
+];
+const KACHELN = 'ffr-kacheln';
+const MAX_KACHELN = 3000;
+let kachelZaehler = 0;
+const KACHEL_HOSTS = ['tile.openstreetmap.org', 'sgx.geodatenzentrum.de', 'www.wms.nrw.de', 'tile.opentopomap.org', 'a.tile.opentopomap.org'];
+
+importScripts('./db.js', './werkzeuge.js');
+
+self.addEventListener('install', (event) => {
+    event.waitUntil((async () => {
+        const c = await caches.open(VERSION);
+        // cache: 'reload' – nicht den Browser-Zwischenspeicher nehmen (GitHub Pages hält Dateien bis zu 10 min vor),
+        // sonst landet nach einem Update die alte app.js im neuen Speicher
+        await c.addAll(APP.map((u) => new Request(u, { cache: 'reload' })));
+    })());
+});
+
+self.addEventListener('activate', (event) => {
+    event.waitUntil((async () => {
+        for (const k of await caches.keys()) if (k !== VERSION && k !== KACHELN && k !== EINGANG) await caches.delete(k);
+        await self.clients.claim();
+    })());
+});
+
+self.addEventListener('message', (event) => {
+    if (event.data === 'update') self.skipWaiting();
+});
+
+async function kachel(req) {
+    const c = await caches.open(KACHELN);
+    const treffer = await c.match(req);
+    if (treffer) return treffer;
+    const r = await fetch(req);
+    if (r.ok) {
+        await c.put(req, r.clone());
+        // Größe nur ab und zu prüfen (keys() ist bei vielen Kacheln langsam)
+        if (++kachelZaehler % 50 === 0) {
+            const keys = await c.keys();
+            if (keys.length > MAX_KACHELN) for (const k of keys.slice(0, keys.length - MAX_KACHELN)) await c.delete(k);
+        }
+    }
+    return r;
+}
+
+self.addEventListener('fetch', (event) => {
+    const req = event.request;
+    if (req.method !== 'GET') return;
+    const url = new URL(req.url);
+    if (url.pathname.endsWith('/vorlage.enc')) return; // geschützte Vorlage immer frisch aus dem Netz
+    if (KACHEL_HOSTS.includes(url.hostname)) {
+        event.respondWith(kachel(req).catch(() => new Response('', { status: 504 })));
+        return;
+    }
+    // App und Bibliotheken: zuerst aus dem Speicher (funktioniert ohne Netz), sonst aus dem Netz
+    event.respondWith((async () => {
+        const c = await caches.open(VERSION);
+        const treffer = await c.match(req, { ignoreSearch: url.origin === self.location.origin });
+        if (treffer) return treffer;
+        try {
+            const r = await fetch(req);
+            if (r.ok && url.origin === self.location.origin) c.put(req, r.clone());
+            return r;
+        } catch (e) {
+            if (req.mode === 'navigate') return (await c.match('./index.html')) || Response.error();
+            return Response.error();
+        }
+    })());
+});
+
+// ---------- Push: Einsatzdaten ----------
+self.addEventListener('push', (event) => {
+    let puffer = null;
+    try { puffer = event.data ? event.data.arrayBuffer() : null; } catch (e) { puffer = null; }
+    event.waitUntil(verarbeitePush(puffer));
+});
+
+/**
+ * Eine Push-Nachricht verarbeiten. Reihenfolge so gewählt, dass die Mitteilung NICHT von der Datenbank abhängt:
+ * 1. Empfang protokollieren und Rohdaten sichern (Cache-Speicher)
+ * 2. Entpacken (mit Frist)
+ * 3. Mitteilung zeigen
+ * 4. Einsatz speichern (mit Frist); klappt das nicht, holt die App ihn beim nächsten Öffnen aus den Rohdaten nach
+ */
+async function verarbeitePush(puffer) {
+    const nr = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const log = { nr, zeit: Date.now(), bytes: puffer ? puffer.byteLength : 0, stufe: 'empfangen', fehler: '' };
+    const setze = (x) => { Object.assign(log, x); return frist(eingangMerke({ ...log }), 2500).catch(() => {}); };
+    await setze({});
+    if (puffer) await frist(eingangRohSichern(nr, puffer), 2500).catch(() => {});
+
+    let n = null;
+    try {
+        n = puffer ? await frist(entpackeNachricht(puffer), 4000, 'Entpacken dauerte zu lange') : null;
+    } catch (e) {
+        log.fehler = `nicht lesbar: ${e && e.message}`;
+    }
+    // iOS verlangt zu JEDER Push-Nachricht eine sichtbare Mitteilung
+    if (!n) {
+        try { await self.registration.showNotification('FF Reken', { body: 'Nachricht empfangen, konnte aber nicht gelesen werden.', tag: `x-${Date.now()}` }); } catch (e) { /* egal */ }
+        await setze({ stufe: 'unlesbar', fehler: log.fehler || 'leer' });
+        await frist(eingangRohLoeschen(nr), 2500).catch(() => {});
+        return;
+    }
+    const id = String(n.id || '');
+    await setze({ id, sw: n.sw || '', test: n.t === 1, stufe: 'entpackt' });
+
+    // Erhöhung? Nur kurz nachsehen – darf die Mitteilung nicht aufhalten
+    let vorher = null;
+    try { vorher = await frist(DB.hole(id), 1500); } catch (e) { vorher = null; }
+    const erhoeht = !!(vorher && vorher.alarm && vorher.alarm.sw && n.sw && vorher.alarm.sw !== n.sw);
+    const titel = `${n.t === 1 ? 'TEST: ' : ''}${erhoeht ? 'Erhöhung: ' : ''}${n.sw || 'Einsatz'}`;
+    const text = [n.so || n.obj || '', n.adr || '', n.aao ? `AAO: ${n.aao}` : ''].filter((x) => x).join('\n');
+    try {
+        // Eigene Kennung je Nachricht: Mit gleicher Kennung ersetzt iOS eine vorhandene Mitteilung stumm (kein Banner, kein Ton)
+        await frist(self.registration.showNotification(titel, { body: text, tag: `${id || 'x'}-${Date.now()}`, data: { id } }), 4000, 'Mitteilung dauerte zu lange');
+        await setze({ stufe: 'angezeigt' });
+    } catch (e) {
+        await setze({ fehler: `Mitteilung: ${e && e.message}` });
+    }
+
+    let r = null;
+    try {
+        r = await frist(uebernimmEinsatz(n), 6000, 'Speichern dauerte zu lange');
+        await frist(eingangRohLoeschen(nr), 2500).catch(() => {});
+        await setze({ stufe: 'gespeichert', neu: !!r.neu, erhoeht: !!r.erhoeht });
+    } catch (e) {
+        await setze({ fehler: `${log.fehler ? `${log.fehler} / ` : ''}Speichern: ${e && e.message} – wird beim Öffnen der App nachgeholt` });
+        return;
+    }
+    try { new BroadcastChannel('ffr').postMessage({ typ: 'einsatz', id: r.id }); } catch (e) { /* App nicht offen */ }
+    // Wetter an der Einsatzstelle (nur wenn eingeschaltet; Fehler stören den Alarm nicht)
+    try {
+        const lat = parseFloat(n.lat), lon = parseFloat(n.lon);
+        if (await frist(DB.einst('wetterAuto'), 1500) && Number.isFinite(lat) && Number.isFinite(lon)) {
+            const w = await holeWetter(lat, lon, 5000);
+            await frist(DB.aendere(r.id, (e) => { if (!e.wetter) { e.wetter = w; e.verlauf.push({ zeit: Date.now(), text: `Wetter abgerufen: Wind aus ${richtung16(w.windAus)}, ${Math.round(w.wind)} km/h, ${String(w.temp).replace('.', ',')} °C` }); } return e; }), 3000);
+            try { new BroadcastChannel('ffr').postMessage({ typ: 'wetter', id: r.id }); } catch (e) { /* egal */ }
+        }
+    } catch (e) { /* kein Netz o. Ä. – Abruf später über die Übersicht */ }
+}
+
+self.addEventListener('notificationclick', (event) => {
+    event.notification.close();
+    const id = event.notification.data && event.notification.data.id;
+    const ziel = new URL(`./#/e/${encodeURIComponent(id || '')}/uebersicht`, self.registration.scope).href;
+    event.waitUntil((async () => {
+        const fenster = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (const f of fenster) {
+            if ('focus' in f) {
+                await f.focus();
+                f.postMessage({ typ: 'oeffne', id });
+                return;
+            }
+        }
+        await self.clients.openWindow(ziel);
+    })());
+});
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+    // Das Gerät hat einen neuen Geräte-Code bekommen: Hinweis in der App anzeigen
+    event.waitUntil(DB.setzeEinst('aboGeaendert', Date.now()));
+});

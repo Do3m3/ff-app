@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#b71c1c">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Einsatz">
+    <meta name="format-detection" content="telephone=no">
+    <title>FF Reken Einsatz</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-aZhufv0i0lLV6uFdwqnFkZwOCI+lCAE2kIlpvzIozAQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org https://sgx.geodatenzentrum.de https://www.wms.nrw.de https://a.tile.opentopomap.org; connect-src 'self' data: blob: https://api.open-meteo.com; worker-src 'self'; manifest-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <link rel="icon" href="icon-192.png">
+    <link rel="stylesheet" href="lib/leaflet/leaflet.css">
+    <link rel="stylesheet" href="app.css">
+    <script>try { const d = localStorage.getItem('ffrDesign'); if (d === 'hell' || d === 'dunkel') document.documentElement.dataset.design = d; if (localStorage.getItem('ffrListeZu') === '1') document.documentElement.classList.add('liste-zu'); } catch (e) {}</script>
+</head>
+<body>
+    <div id="app">
+        <aside id="seite">
+            <header class="leiste">
+                <h1>Einsätze</h1>
+                <div class="aktionen">
+                    <a class="knopf klein" href="#/neu" aria-label="Einsatz von Hand anlegen">+ Neu</a>
+                    <a class="knopf klein zweit" href="#/einrichtung" aria-label="Einrichtung">Einrichtung</a>
+                </div>
+            </header>
+            <div id="hinweis-oben"></div>
+            <nav id="liste" aria-label="Einsatzliste"></nav>
+            <div class="seite-fuss"><button type="button" class="knopf klein zweit" id="seite-zu" aria-label="Einsatzliste einklappen">« Liste einklappen</button></div>
+        </aside>
+        <main id="haupt"></main>
+    </div>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script src="lib/leaflet/leaflet.js"></script>
+    <script src="db.js"></script>
+    <script src="werkzeuge.js"></script>
+    <script src="blatt.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
