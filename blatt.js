@@ -197,3 +197,100 @@ const REA = [
         ],
     },
 ];
+
+/*
+ * Einsatzprotokoll (Nachbereitung): Zeiten, Personal, Fahrten mit Sonderrechten, Verbrauchsmaterial,
+ * defekte Gegenstände, Reinigung/Prüfung, besondere Vorkommnisse. Gespeichert unter blatt.ep_* , eigenes PDF.
+ * "schnell": Auswahlknöpfe, die eine neue Tabellenzeile mit diesem Eintrag anlegen.
+ */
+const JN = ['Ja', 'Nein'];
+const ersteAnkunft = (e) => {
+    const t = (e.kraefte || []).map((k) => k.ankunft).filter((x) => x).sort((p, q) => p - q)[0];
+    return t ? `${uhr(t)} Uhr` : '';
+};
+const EP = [
+    {
+        id: 'ep1', titel: 'Zeiten', unter: 'Uhrzeiten für Abrechnung und Einsatzbericht', felder: [
+            { k: 'ep_alarm', l: 'Alarmierung', t: 'zeit', jetzt: 'uhr', halb: true, vor: (a, e) => `${uhr(e.angelegt)} Uhr` },
+            { k: 'ep_ausruecken', l: 'Ausrücken (erstes Fahrzeug)', t: 'zeit', jetzt: 'uhr', halb: true },
+            { k: 'ep_eintreffen', l: 'Eintreffen an der Einsatzstelle', t: 'zeit', jetzt: 'uhr', halb: true, vor: (a, e) => ersteAnkunft(e) },
+            { k: 'ep_kontrolle', l: 'Lage unter Kontrolle / Feuer aus', t: 'zeit', jetzt: 'uhr', halb: true },
+            { k: 'ep_ende', l: 'Einsatzende (Abrücken)', t: 'zeit', jetzt: 'uhr', halb: true },
+            { k: 'ep_bereit', l: 'Wieder einsatzbereit', t: 'zeit', jetzt: 'uhr', halb: true },
+        ],
+    },
+    {
+        id: 'ep2', titel: 'Personal', unter: 'Eingesetzte Kräfte', felder: [
+            { k: 'ep_staerke', l: 'Stärke (VF / ZF / GF / Mannschaft = gesamt)', t: 'text', halb: true, vor: (a, e) => (e.blatt && e.blatt.staerke) || '', ph: 'z. B. 0 / 1 / 2 / 15 = 18' },
+            { k: 'ep_agt', l: 'Atemschutzgeräteträger unter Atemschutz', t: 'zahl', halb: true },
+            { k: 'ep_el', l: 'Einsatzleiter', t: 'text', halb: true, vor: (a, e) => (e.blatt && e.blatt.el) || '' },
+            { k: 'ep_ersteller', l: 'Protokoll erstellt von', t: 'text', halb: true },
+            { k: 'ep_andere', l: 'Weitere Stellen vor Ort', t: 'mehr', opt: ['Polizei', 'Rettungsdienst', 'Notarzt', 'THW', 'Energieversorger', 'Ordnungsamt', 'Untere Wasserbehörde', 'Bauhof', 'Abschleppdienst', 'Schornsteinfeger'] },
+        ],
+    },
+    {
+        id: 'ep3', titel: 'Fahrzeuge und Fahrten', unter: 'Fahrten mit Sonderrechten (Blaulicht und Einsatzhorn) dokumentieren', felder: [
+            {
+                k: 'ep_fahrten', l: 'Fahrten', t: 'tabelle', einmalig: true,
+                schnell: (e) => [...new Set([...(e.kraefte || []).map((k) => k.name), ...aaoListe((e.alarm || {}).aao)])],
+                spalten: [
+                    { k: 'fz', l: 'Fahrzeug' }, { k: 'fahrer', l: 'Fahrer / Maschinist' },
+                    { k: 'sr', l: 'Sonderrechte', opt: ['', 'Ja', 'Nein'] }, { k: 'km', l: 'km' }, { k: 'bem', l: 'Bemerkung' },
+                ],
+            },
+        ],
+    },
+    {
+        id: 'ep4', titel: 'Verbrauchsmaterial', unter: 'Was muss nachbestellt bzw. abgerechnet werden?', felder: [
+            {
+                k: 'ep_verbrauch', l: 'Verbrauchsgüter', t: 'tabelle',
+                schnell: ['Ölbindemittel', 'Schaummittel', 'Netzmittel', 'Löschpulver', 'Atemschutzfilter', 'Einweghandschuhe', 'Desinfektionsmittel', 'Absperrband', 'Kraftstoff', 'Verbandmaterial', 'Rettungsdecke', 'Kanalabdeckung'],
+                spalten: [
+                    { k: 'was', l: 'Material' }, { k: 'menge', l: 'Menge' },
+                    { k: 'einheit', l: 'Einheit', opt: ['', 'Stück', 'Sack', 'Liter', 'kg', 'Kanister', 'Packung', 'm'] }, { k: 'bem', l: 'Bemerkung' },
+                ],
+            },
+        ],
+    },
+    {
+        id: 'ep5', titel: 'Defekte und verlorene Gegenstände', unter: 'Für Gerätewart und Ersatzbeschaffung', felder: [
+            {
+                k: 'ep_defekt', l: 'Gegenstände', t: 'tabelle',
+                schnell: ['B-Schlauch', 'C-Schlauch', 'Strahlrohr', 'Atemschutzgerät', 'Atemschutzmaske', 'Handlampe', 'Funkgerät', 'Wärmebildkamera', 'Hydraulisches Rettungsgerät', 'Tragbare Leiter', 'Einsatzkleidung'],
+                spalten: [
+                    { k: 'was', l: 'Gegenstand' }, { k: 'fz', l: 'Fahrzeug' },
+                    { k: 'art', l: 'Zustand', opt: ['', 'defekt', 'beschädigt', 'verloren', 'fehlt'] }, { k: 'bem', l: 'Beschreibung / Ursache' },
+                ],
+            },
+        ],
+    },
+    {
+        id: 'ep6', titel: 'Zu reinigen / zu prüfen', unter: 'Was muss in die Werkstatt, Wäsche oder Prüfung?', felder: [
+            {
+                k: 'ep_reinigung', l: 'Gegenstände', t: 'tabelle',
+                schnell: ['B-Schlauch', 'C-Schlauch', 'D-Schlauch', 'Atemschutzgerät', 'Atemschutzmaske', 'Lungenautomat', 'Chemikalienschutzanzug', 'Einsatzkleidung', 'Fahrzeug', 'Hydraulisches Rettungsgerät', 'Motorkettensäge'],
+                spalten: [
+                    { k: 'was', l: 'Gegenstand' }, { k: 'anzahl', l: 'Anzahl' },
+                    { k: 'art', l: 'Was ist zu tun', opt: ['', 'Reinigung', 'Prüfung', 'Dekontamination', 'Reparatur', 'Wäsche'] }, { k: 'bem', l: 'Bemerkung' },
+                ],
+            },
+        ],
+    },
+    {
+        id: 'ep7', titel: 'Besondere Vorkommnisse', unter: 'Unfälle, Schäden, Polizei, Kostenersatz', felder: [
+            { k: 'ep_unfall', l: 'Unfall / Verletzung eigener Kräfte', t: 'wahl', opt: JN, halb: true },
+            { k: 'ep_unfallmeldung', l: 'Unfallmeldung (Unfallkasse) erforderlich', t: 'wahl', opt: JN, halb: true },
+            { k: 'ep_unfall_was', l: 'Falls ja: Wer, was ist passiert?', t: 'area' },
+            { k: 'ep_schaden', l: 'Sachschaden durch den Einsatz (z. B. Tür geöffnet)', t: 'wahl', opt: JN, halb: true },
+            { k: 'ep_polizei', l: 'Polizei vor Ort', t: 'wahl', opt: JN, halb: true },
+            { k: 'ep_schaden_was', l: 'Falls ja: Welcher Schaden?', t: 'text' },
+            { k: 'ep_az', l: 'Polizei: Aktenzeichen / Dienststelle / Beamter', t: 'text' },
+            { k: 'ep_kosten', l: 'Kostenersatz prüfen', t: 'wahl', opt: JN, halb: true },
+            { k: 'ep_kosten_grund', l: 'Grund', t: 'mehr', opt: ['Fehlalarm BMA', 'Verkehrsunfall', 'Ölspur / Betriebsstoffe', 'Gefahrgut', 'Türöffnung', 'Tierrettung', 'Vorsatz / grobe Fahrlässigkeit', 'Sonstiges'] },
+            { k: 'ep_verursacher', l: 'Verursacher / Kostenträger (Name, Anschrift, Kennzeichen, Versicherung)', t: 'area' },
+            { k: 'ep_uebergabe', l: 'Einsatzstelle übergeben an', t: 'text', halb: true },
+            { k: 'ep_nachbereitung', l: 'Nachbereitung', t: 'mehr', opt: ['Einsatznachbesprechung', 'PSNV angeboten', 'Atemschutznachweis', 'Fahrtenbuch', 'Presseanfrage'] },
+            { k: 'ep_bem', l: 'Bemerkungen', t: 'area' },
+        ],
+    },
+];

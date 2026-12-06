@@ -1,9 +1,9 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-06-4';
+const VERSION = 'ffr-2026-12-06-5';
 const APP = [
-    './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './manifest.webmanifest',
+    './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './manifest.webmanifest',
     './icon-192.png', './icon-512.png', './apple-touch-icon.png',
 ];
 const FREMD = [
@@ -15,7 +15,7 @@ const KACHELN = 'ffr-kacheln';
 const MAX_KACHELN = 3000;
 const KACHEL_HOSTS = ['tile.openstreetmap.org', 'sgx.geodatenzentrum.de', 'www.wms.nrw.de', 'tile.opentopomap.org', 'a.tile.opentopomap.org'];
 
-importScripts('./db.js');
+importScripts('./db.js', './werkzeuge.js');
 
 self.addEventListener('install', (event) => {
     event.waitUntil((async () => {
@@ -94,6 +94,15 @@ self.addEventListener('push', (event) => {
         const text = [n.so || n.obj || '', n.adr || '', n.aao ? `AAO: ${n.aao}` : ''].filter((x) => x).join('\n');
         await self.registration.showNotification(titel, { body: text, tag: r.id, data: { id: r.id } });
         try { new BroadcastChannel('ffr').postMessage({ typ: 'einsatz', id: r.id }); } catch (e) { /* App nicht offen */ }
+        // Wetter an der Einsatzstelle (nur wenn eingeschaltet; Fehler stören den Alarm nicht)
+        try {
+            const lat = parseFloat(n.lat), lon = parseFloat(n.lon);
+            if (await DB.einst('wetterAuto') && Number.isFinite(lat) && Number.isFinite(lon)) {
+                const w = await holeWetter(lat, lon, 5000);
+                await DB.aendere(r.id, (e) => { if (!e.wetter) { e.wetter = w; e.verlauf.push({ zeit: Date.now(), text: `Wetter abgerufen: Wind aus ${richtung16(w.windAus)}, ${Math.round(w.wind)} km/h, ${String(w.temp).replace('.', ',')} °C` }); } return e; });
+                try { new BroadcastChannel('ffr').postMessage({ typ: 'wetter', id: r.id }); } catch (e) { /* egal */ }
+            }
+        } catch (e) { /* kein Netz o. Ä. – Abruf später über die Übersicht */ }
     })());
 });
 

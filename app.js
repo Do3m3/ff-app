@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.7.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -136,7 +136,7 @@ async function route() {
 
 function kopf(e, tab) {
     const a = e.alarm || {};
-    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['rea', 'Reanimation'], ['fotos', 'Fotos'], ['mehr', 'Export']];
+    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['rea', 'Reanimation'], ['prot', 'Protokoll'], ['fotos', 'Fotos'], ['mehr', 'Export']];
     return `<div class="kopf">
         <div class="zeile">
             <a class="knopf zweit klein zurueck" href="#/">‹ Liste</a>
@@ -151,7 +151,7 @@ function kopf(e, tab) {
 
 function zeigeEinsatz(e, tab) {
     const haupt = $('#haupt');
-    const inhalte = { uebersicht, karte: karteTab, ablauf, blatt: blattTab, rea: reaTab, fotos: fotosTab, mehr };
+    const inhalte = { uebersicht, karte: karteTab, ablauf, blatt: blattTab, rea: reaTab, prot: protTab, fotos: fotosTab, mehr };
     const f = inhalte[tab] || uebersicht;
     haupt.innerHTML = kopf(e, tab) + '<div class="inhalt" id="inhalt"></div>';
     haupt.scrollTop = 0;
@@ -204,7 +204,88 @@ function uebersicht(e, el) {
             ${a.gg ? `<section class="karte-box"><h3>Gefahrgut</h3><div class="warnung">${teile(a.gg, /^Gefahrstoff:\s*/).map(esc).join('<br>')}</div></section>` : ''}
             ${box('Alarmierte Einheiten', a.einh ? `<div class="wert">${esc(a.einh)}</div>` : '')}
             ${box('Rückmeldungen (Stand beim Versand)', a.rm ? `<div class="wert">${esc(a.rm)}</div>` : '')}
+            <section class="karte-box" id="wetter-box">${wetterHtml(e)}</section>
         </div>`;
+    wetterVerhalten(e);
+}
+
+// ---------- Wetter an der Einsatzstelle (Open-Meteo, frei, ohne Schlüssel) ----------
+function einsatzOrt(e) {
+    const a = e.alarm || {};
+    const lat = parseFloat(a.lat), lon = parseFloat(a.lon);
+    return Number.isFinite(lat) && Number.isFinite(lon) ? [lat, lon] : null;
+}
+const zahlDe = (n, st = 0) => (Number.isFinite(n) ? n.toFixed(st).replace('.', ',') : '');
+
+function wetterHtml(e) {
+    const w = e.wetter;
+    const ort = einsatzOrt(e);
+    const knopf = ort ? `<button class="knopf klein zweit" id="wetter-holen">${w ? 'Aktualisieren' : 'Wetter abrufen'}</button>` : '';
+    if (!w) {
+        return `<h3>Wetter an der Einsatzstelle</h3>
+            <div class="klein-text">${ort ? 'Noch nicht abgerufen. Braucht Internet.' : 'Keine Koordinaten im Alarm – kein Abruf möglich.'}</div>
+            <div class="reihe mt">${knopf}</div>`;
+    }
+    const schwach = w.wind < 5;
+    return `<h3>Wetter an der Einsatzstelle</h3>
+        <div class="wetter">
+            <div><b>${esc(richtung16(w.windAus))}</b><small>Wind aus (${Math.round(w.windAus)}°)</small></div>
+            <div><b>${zahlDe(w.wind)} km/h</b><small>${beaufort(w.wind)} Bft${Number.isFinite(w.boeen) ? `, Böen ${zahlDe(w.boeen)}` : ''}</small></div>
+            <div><b>${zahlDe(w.temp, 1)} °C</b><small>Temperatur</small></div>
+            <div><b>${zahlDe(w.niederschlag, 1)} l/m²</b><small>Niederschlag</small></div>
+            <div><b>${Number.isFinite(w.bewoelkung) ? `${Math.round(w.bewoelkung / 12.5)}/8` : '–'}</b><small>Bewölkung</small></div>
+            <div><b>${zahlDe(w.druck)}</b><small>Luftdruck mbar</small></div>
+        </div>
+        ${schwach ? '<div class="warnung mt">Schwacher Wind: Richtung unzuverlässig, Ausbreitung in alle Richtungen möglich.</div>' : ''}
+        <div class="klein-text mt">Stand ${uhr(w.abgerufen)} Uhr, Modellwerte von Open-Meteo – vor Ort prüfen (Windsack, Rauch).</div>
+        <div class="reihe mt">${knopf}<button class="knopf klein zweit" id="wetter-blatt">Ins Arbeitsblatt übernehmen</button></div>`;
+}
+
+/** Felder des Arbeitsblatts (Wetterdaten) aus den abgerufenen Werten */
+function wetterFelder(w) {
+    const f = {
+        w_temp: zahlDe(w.temp, 1), w_kmh: zahlDe(w.wind), w_bft: String(beaufort(w.wind)), w_richtung: richtung8(w.windAus),
+        w_druck: zahlDe(w.druck), w_bewoelkung: Number.isFinite(w.bewoelkung) ? String(Math.round(w.bewoelkung / 12.5)) : '', w_niederschlag: zahlDe(w.niederschlag, 1),
+        w_dtg: `${uhr(w.abgerufen)} Uhr (${dtg(w.abgerufen)})`,
+    };
+    return Object.fromEntries(Object.entries(f).filter(([, v]) => v !== '' && v !== undefined));
+}
+
+async function holeEinsatzWetter(e) {
+    const ort = einsatzOrt(e);
+    if (!ort) throw new Error('Keine Koordinaten im Alarm');
+    const w = await holeWetter(ort[0], ort[1]);
+    await aendere((d) => { d.wetter = w; d.verlauf.push({ zeit: Date.now(), text: `Wetter abgerufen: Wind aus ${richtung16(w.windAus)}, ${zahlDe(w.wind)} km/h, ${zahlDe(w.temp, 1)} °C` }); return d; }, true);
+    return w;
+}
+
+function wetterVerhalten(e) {
+    const b = $('#wetter-box');
+    if (!b) return;
+    b.addEventListener('click', async (ev) => {
+        const k = ev.target.closest('button');
+        if (!k) return;
+        if (k.id === 'wetter-holen') {
+            k.disabled = true; k.textContent = 'Wird abgerufen …';
+            try { await holeEinsatzWetter(aktuell); toast('Wetter abgerufen'); } catch (err) { alert(`Wetter konnte nicht abgerufen werden: ${err.name === 'AbortError' ? 'keine Antwort (Netz?)' : err.message}`); }
+            b.innerHTML = wetterHtml(aktuell);
+        }
+        if (k.id === 'wetter-blatt') {
+            const neu = wetterFelder(aktuell.wetter);
+            const alt = aktuell.blatt || {};
+            const anders = Object.keys(neu).filter((x) => alt[x] && String(alt[x]).trim() && alt[x] !== neu[x]);
+            if (anders.length && !confirm(`${anders.length} Wetterfeld(er) im Arbeitsblatt sind schon ausgefüllt. Überschreiben?`)) return;
+            await aendere((d) => { d.blatt = { ...(d.blatt || {}), ...neu }; return d; }, true);
+            toast('Wetterdaten ins Arbeitsblatt übernommen');
+        }
+    });
+    // Automatisch abrufen, wenn eingeschaltet und noch nichts da ist
+    if (!e.wetter && einsatzOrt(e) && !e.abgeschlossen && navigator.onLine !== false) {
+        DB.einst('wetterAuto').then(async (an) => {
+            if (!an || !aktuell || aktuell.id !== e.id || aktuell.wetter) return;
+            try { await holeEinsatzWetter(e); if ($('#wetter-box')) $('#wetter-box').innerHTML = wetterHtml(aktuell); } catch (err) { /* still */ }
+        });
+    }
 }
 
 // ---------- Karte mit Zeichnen ----------
@@ -232,6 +313,122 @@ function kartenEbene(k) {
     return L.tileLayer(k.url, opt);
 }
 
+// ---------- Ebenen der Karte: Absperrbereich und Ausbreitungskeule ----------
+const RADIEN = [25, 50, 100, 200, 500, 1000];
+const KEULE_LAENGEN = [100, 200, 500, 1000, 2000, 5000];
+const KEULE_WINKEL = [30, 45, 60, 90];
+const FARBE_ABSPERR = '#d32f2f', FARBE_KEULE = '#ef6c00', FARBE_MASS = '#6a1b9a';
+const meterText = (m) => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(2).replace('.', ',')} km`);
+
+function normEbenen(eb) {
+    const x = eb || {};
+    return {
+        mitte: Array.isArray(x.mitte) ? x.mitte : null,
+        absperr: { an: !!(x.absperr && x.absperr.an), radien: (x.absperr && Array.isArray(x.absperr.radien)) ? x.absperr.radien : [50, 100] },
+        keule: {
+            an: !!(x.keule && x.keule.an),
+            quelle: (x.keule && x.keule.quelle) || 'wetter',    // 'wetter' | 'hand' | 'um' (umlaufend)
+            windAus: x.keule && Number.isFinite(x.keule.windAus) ? x.keule.windAus : null,
+            laenge: (x.keule && x.keule.laenge) || 500,
+            winkel: (x.keule && x.keule.winkel) || 60,
+        },
+    };
+}
+
+/** Windrichtung (aus) für die Keule: aus den Wetterdaten oder von Hand. null = unbekannt, 'um' = umlaufend */
+function keuleWind(eb, wetter) {
+    const k = eb.keule;
+    if (k.quelle === 'um') return { aus: 'um', schwach: true, text: 'umlaufender Wind' };
+    if (k.quelle === 'hand') return Number.isFinite(k.windAus) ? { aus: k.windAus, schwach: false, text: `Wind aus ${richtung16(k.windAus)} (von Hand)` } : null;
+    if (wetter && Number.isFinite(wetter.windAus)) {
+        return { aus: wetter.windAus, schwach: wetter.wind < 5, text: `Wind aus ${richtung16(wetter.windAus)} (${Math.round(wetter.windAus)}°), ${zahlDe(wetter.wind)} km/h – Wetter ${uhr(wetter.abgerufen)} Uhr` };
+    }
+    return null;
+}
+
+/** Formen der eingeschalteten Ebenen – für die Karte und für die Skizze im PDF gleich */
+function ebenenFormen(eb, mitte, wetter) {
+    const f = [];
+    if (!mitte) return f;
+    if (eb.absperr.an) {
+        for (const r of [...eb.absperr.radien].sort((a, b) => b - a)) f.push({ typ: 'kreis', mitte, r, farbe: FARBE_ABSPERR, text: meterText(r), textP: geoZiel(mitte, 0, r), p: geoKreis(mitte, r) });
+    }
+    if (eb.keule.an) {
+        const w = keuleWind(eb, wetter);
+        if (w) {
+            const L0 = eb.keule.laenge;
+            if (w.aus !== 'um') {
+                const k = geoKeule(mitte, w.aus, L0, eb.keule.winkel);
+                f.push({ typ: 'flaeche', p: k.polygon, farbe: FARBE_KEULE, text: `Ausbreitung ${meterText(L0)}`, textP: geoZiel(mitte, k.zug, L0 * 1.06) });
+            }
+            // Bei schwachem oder umlaufendem Wind kann sich der Stoff in alle Richtungen ausbreiten
+            if (w.schwach) f.push({ typ: 'kreis', mitte, r: L0, farbe: FARBE_KEULE, gestrichelt: true, text: `rundum ${meterText(L0)}`, textP: geoZiel(mitte, 180, L0), p: geoKreis(mitte, L0) });
+        }
+    }
+    return f;
+}
+
+// ---------- Pumpenrechner: Wasserförderung über lange Wegstrecke ----------
+function pumpenDialog(laengeStart) {
+    const alt = $('#pumpen-dlg');
+    if (alt) alt.remove();
+    const d = document.createElement('div');
+    d.id = 'pumpen-dlg';
+    d.className = 'dlg-hg';
+    d.innerHTML = `<div class="dlg" role="dialog" aria-label="Pumpenrechner">
+        <div class="dlg-kopf"><h2>Wasserförderung lange Wegstrecke</h2><button class="knopf zweit klein" data-zu>Schließen</button></div>
+        <div class="formular">
+            <label class="feld"><span>Förderstrecke (m)</span><input id="p-laenge" inputmode="decimal" value="${laengeStart ? Math.round(laengeStart) : ''}" placeholder="z. B. 1200"></label>
+            <label class="feld"><span>Höhenunterschied (m), + bergauf / – bergab</span><input id="p-hoehe" inputmode="decimal" value="0"></label>
+            <div class="feld ganz"><span>Förderstrom gesamt (l/min)</span><div class="chips">${[400, 800, 1200, 1600, 2400].map((v) => `<button type="button" class="chip${v === 800 ? ' an' : ''}" data-strom="${v}">${v}</button>`).join('')}<input id="p-strom" inputmode="decimal" value="800" style="width:90px"></div></div>
+            <div class="feld"><span>B-Leitungen parallel</span><div class="chips">${[1, 2, 3].map((v) => `<button type="button" class="chip${v === 1 ? ' an' : ''}" data-leitungen="${v}">${v}</button>`).join('')}</div></div>
+            <label class="feld"><span>Pumpenausgangsdruck (bar)</span><input id="p-aus" inputmode="decimal" value="10"></label>
+            <label class="feld"><span>Mindest-Eingangsdruck nächste Pumpe (bar)</span><input id="p-ein" inputmode="decimal" value="1,5"></label>
+        </div>
+        <div id="p-ergebnis" class="mt"></div>
+        <p class="klein-text">Faustwerte: Reibungsverlust B-Schlauch 1,1 bar je 100 m bei 800 l/min (steigt mit dem Quadrat des Förderstroms), Höhe 1 bar je 10 m, höchstens 1200 l/min je B-Leitung, Reserve eine Pumpe je vier Pumpen und ein B-Schlauch je 100 m. Ersetzt nicht die Beurteilung vor Ort – Eingangsdrücke an den Pumpen beobachten.</p>
+        <div class="reihe"><button class="knopf" id="p-notiz">In Notizen übernehmen</button></div>
+    </div>`;
+    document.body.appendChild(d);
+    let leitungen = 1, letztes = null;
+    const zahl = (id) => parseFloat(String($(id, d).value).replace(',', '.'));
+    const rechne = () => {
+        const r = foerderung({ laenge: zahl('#p-laenge'), hoehe: zahl('#p-hoehe') || 0, strom: zahl('#p-strom'), leitungen, ausgang: zahl('#p-aus'), eingang: zahl('#p-ein') });
+        letztes = r;
+        const z = $('#p-ergebnis', d);
+        if (!r.ok) { z.innerHTML = `<div class="warnung">${r.warnungen.map(esc).join('<br>')}</div>`; return; }
+        if (!r.laenge) { z.innerHTML = '<div class="klein-text">Förderstrecke eingeben (oder auf der Karte messen).</div>'; return; }
+        z.innerHTML = `<div class="wetter">
+                <div><b>${Number.isFinite(r.abstand) ? `${r.abstand} m` : '–'}</b><small>max. Abstand der Pumpen</small></div>
+                <div><b>${r.pumpen}</b><small>Pumpen gesamt (inkl. Wasserentnahme)</small></div>
+                <div><b>${r.verstaerker}</b><small>davon Verstärkerpumpen</small></div>
+                <div><b>+ ${r.reservePumpen}</b><small>Reservepumpen</small></div>
+                <div><b>${r.schlaeuche}</b><small>B-Schläuche (20 m)</small></div>
+                <div><b>+ ${r.reserveSchlaeuche}</b><small>Reserve-B-Schläuche</small></div>
+            </div>
+            <div class="klein-text mt">Verlust ${zahlDe(r.reibung, 2)} bar Reibung je 100 m${r.hoehe ? `, gesamt mit Steigung ${zahlDe(r.verlust100, 2)} bar je 100 m` : ''}; nutzbar ${zahlDe(r.verfuegbar, 1)} bar je Pumpe; ${zahlDe(r.proLeitung)} l/min je Leitung.</div>
+            ${r.warnungen.length ? `<div class="warnung mt">${r.warnungen.map(esc).join('<br>')}</div>` : ''}`;
+    };
+    d.addEventListener('input', rechne);
+    d.addEventListener('click', async (ev) => {
+        if (ev.target === d || ev.target.closest('[data-zu]')) { d.remove(); return; }
+        const b = ev.target.closest('button');
+        if (!b) return;
+        if (b.dataset.strom) { $('#p-strom', d).value = b.dataset.strom; $$('[data-strom]', d).forEach((x) => x.classList.toggle('an', x === b)); rechne(); }
+        if (b.dataset.leitungen) { leitungen = Number(b.dataset.leitungen); $$('[data-leitungen]', d).forEach((x) => x.classList.toggle('an', x === b)); rechne(); }
+        if (b.id === 'p-notiz') {
+            const r = letztes;
+            if (!r || !r.ok || !r.laenge) { toast('Zuerst eine Förderstrecke eingeben'); return; }
+            if (!aktuell) return;
+            const text = `Wasserförderung: ${meterText(r.laenge)}${r.hoehe ? `, ${r.hoehe > 0 ? '+' : ''}${zahlDe(r.hoehe)} m Höhe` : ''}, ${zahlDe(r.strom)} l/min über ${r.leitungen} B-Leitung(en) – Pumpenabstand max. ${Number.isFinite(r.abstand) ? `${r.abstand} m` : '–'}, ${r.pumpen} Pumpen (${r.verstaerker} Verstärker) + ${r.reservePumpen} Reserve, ${r.schlaeuche} + ${r.reserveSchlaeuche} B-Schläuche`;
+            await aendere((x) => { x.vorgang = [...(x.vorgang || []), { id: neueId(), typ: 'notiz', zeit: uhr(Date.now()), text }]; return x; }, true);
+            toast('In Notizen (Reiter Ablauf) übernommen');
+            d.remove();
+        }
+    });
+    rechne();
+}
+
 function karteTab(e, el) {
     const a = e.alarm || {};
     el.style.padding = '0';
@@ -243,9 +440,11 @@ function karteTab(e, el) {
         <div class="karte-hinweis" id="karte-hinweis" hidden></div>
         <select id="kartenwahl" class="kartenwahl" aria-label="Kartenart">${Object.entries(KARTEN).map(([id, k]) => `<option value="${id}" ${id === ebeneId ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}</select>
         <div class="werkzeuge" id="werkzeuge">
+            <div class="ebenen-panel" id="ebenen-panel" hidden></div>
             <button class="chip an" data-modus="ansehen">Verschieben</button>
             <button class="chip" data-modus="stift">Zeichnen</button>
             <button class="chip" data-modus="text">Beschriften</button>
+            <button class="chip" data-modus="messen">Messen</button>
             <button class="chip" data-modus="radierer">Radierer</button>
             <span class="trenner"></span>
             ${FARBEN.map((f, i) => `<button class="farbe${i === 0 ? ' an' : ''}" data-farbe="${f}" style="background:${f}" aria-label="Farbe"></button>`).join('')}
@@ -254,7 +453,11 @@ function karteTab(e, el) {
             <button class="chip" data-aktion="zurueck">Rückgängig</button>
             <button class="chip" data-aktion="leeren">Alles löschen</button>
             <button class="chip" data-aktion="zentrieren">Einsatzort</button>
+            <span class="trenner"></span>
+            <button class="chip" data-aktion="ebenen" id="ebenen-knopf">Ebenen</button>
+            <button class="chip" data-aktion="pumpen">Pumpenrechner</button>
             <div class="chips" id="textwahl" hidden style="flex-basis:100%">${texte.map((t) => `<button class="chip" data-text="${esc(t)}">${esc(t)}</button>`).join('')}<button class="chip" data-text="">Eigener Text …</button></div>
+            <div class="mess-leiste" id="mess-leiste" hidden style="flex-basis:100%"></div>
             <div class="klein-text" id="modus-hilfe" style="flex-basis:100%">Finger verschiebt die Karte, der Apple Pencil zeichnet. Beschriftungen lassen sich mit dem Finger verschieben, antippen zum Ändern oder Löschen.</div>
         </div>
     </div>`;
@@ -269,6 +472,7 @@ function karteTab(e, el) {
     const mitte = hatOrt ? [lat, lon] : REKEN;
     karte = L.map('karte', { zoomSnap: 1, tap: false, attributionControl: true, maxZoom: 20 }).setView(mitte, hatOrt ? 17 : 13);
     let ebene = kartenEbene(KARTEN[ebeneId]).addTo(karte);
+    const ebenenSchicht = L.layerGroup().addTo(karte);
     if (hatOrt) {
         L.circleMarker(mitte, { radius: 11, color: '#fff', weight: 3, fillColor: '#d32f2f', fillOpacity: 1 }).addTo(karte)
             .bindTooltip('Einsatzstelle', { permanent: false });
@@ -277,19 +481,24 @@ function karteTab(e, el) {
     }
     const schicht = L.layerGroup().addTo(karte);
     let elemente = ((e.karte && e.karte.elemente) || []).map((x) => (x.id ? x : { ...x, id: neueId() }));
+    let eb = normEbenen(e.karte && e.karte.ebenen);
     let modus = 'ansehen', farbe = FARBEN[0], breite = 6, textWahl = null;
+    let mess = null; // laufende Messung { p: [[lat, lon], …] }
     const hilfe = {
-        ansehen: 'Finger verschiebt die Karte, der Apple Pencil zeichnet. Beschriftungen lassen sich mit dem Finger verschieben, antippen zum Ändern oder Löschen.',
+        ansehen: 'Finger verschiebt die Karte, der Apple Pencil zeichnet. Beschriftungen lassen sich mit dem Finger verschieben, antippen zum Ändern oder Löschen. Messung antippen = Pumpenrechner.',
         stift: 'Finger und Stift zeichnen. Zum Verschieben der Karte auf „Verschieben“ wechseln.',
         text: 'Text auswählen und auf die Karte tippen. Vorhandene Beschriftung antippen = ändern oder löschen.',
-        radierer: 'Strich oder Beschriftung antippen, um sie zu löschen.',
+        messen: 'Punkte der Strecke nacheinander antippen (z. B. entlang der Straße). Länge und B-Schläuche erscheinen sofort.',
+        radierer: 'Strich, Messung oder Beschriftung antippen, um sie zu löschen.',
+        mitte: 'Auf die Karte tippen: dort liegt der Mittelpunkt für Absperrbereich und Ausbreitungskeule (z. B. Austrittsstelle).',
     };
 
-    const sichere = () => aendere((d) => { d.karte = { ...(d.karte || {}), elemente, layer: $('#kartenwahl') ? $('#kartenwahl').value : ebeneId }; return d; }, true);
+    const sichere = () => aendere((d) => { d.karte = { ...(d.karte || {}), elemente, ebenen: eb, layer: $('#kartenwahl') ? $('#kartenwahl').value : ebeneId }; return d; }, true);
+    const ebMitte = () => eb.mitte || (hatOrt ? mitte : null);
 
     const textAendern = (id) => {
         const x = elemente.find((y) => y.id === id);
-        if (!x) return;
+        if (!x || x.typ !== 'text') return;
         const neu = prompt('Beschriftung ändern (leer lassen = löschen):', x.t);
         if (neu === null) return;
         if (!neu.trim()) elemente = elemente.filter((y) => y.id !== id);
@@ -297,10 +506,32 @@ function karteTab(e, el) {
         zeichneAlles(); sichere();
     };
 
+    const massLabel = (x, laufend) => {
+        const l = geoLaenge(x.p);
+        const html = `<span ${laufend ? '' : `data-el="${esc(x.id)}" data-mass="${Math.round(l)}"`} style="color:${FARBE_MASS};border-color:${FARBE_MASS}">${meterText(l)} · ${Math.ceil(l / 20)} B</span>`;
+        return L.marker(x.p[x.p.length - 1], { interactive: !laufend, keyboard: false, icon: L.divIcon({ className: 'kt km', html, iconSize: null }) });
+    };
+
+    function zeichneEbenen() {
+        ebenenSchicht.clearLayers();
+        for (const f of ebenenFormen(eb, ebMitte(), aktuell && aktuell.wetter)) {
+            const stil = { color: f.farbe, weight: 3, interactive: false, dashArray: f.gestrichelt ? '10 8' : null };
+            if (f.typ === 'kreis') L.circle(f.mitte, { ...stil, radius: f.r, fillOpacity: f.gestrichelt ? 0 : 0.06 }).addTo(ebenenSchicht);
+            else L.polygon(f.p, { ...stil, fillOpacity: 0.22 }).addTo(ebenenSchicht);
+            L.marker(f.textP, { interactive: false, keyboard: false, icon: L.divIcon({ className: 'kt ke', html: `<span style="color:${f.farbe};border-color:${f.farbe}">${esc(f.text)}</span>`, iconSize: null }) }).addTo(ebenenSchicht);
+        }
+        if (eb.mitte && (eb.absperr.an || eb.keule.an)) L.circleMarker(eb.mitte, { radius: 7, color: '#fff', weight: 2, fillColor: FARBE_KEULE, fillOpacity: 1, interactive: false }).addTo(ebenenSchicht);
+    }
+
     function zeichneAlles() {
         schicht.clearLayers();
         for (const x of elemente) {
             if (x.typ === 'linie') L.polyline(x.p, { color: x.f, weight: x.w, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(schicht);
+            if (x.typ === 'mass' && x.p.length > 1) {
+                L.polyline(x.p, { color: FARBE_MASS, weight: 4, dashArray: '10 7', interactive: false }).addTo(schicht);
+                const m = massLabel(x).addTo(schicht);
+                m.on('click', () => { if (modus === 'ansehen') pumpenDialog(geoLaenge(x.p)); });
+            }
             if (x.typ === 'text') {
                 const m = L.marker(x.p, {
                     draggable: modus === 'ansehen', autoPan: true, keyboard: false,
@@ -310,15 +541,100 @@ function karteTab(e, el) {
                 m.on('click', () => { if (modus === 'ansehen') textAendern(x.id); });
             }
         }
+        if (mess && mess.p.length) {
+            L.polyline(mess.p, { color: FARBE_MASS, weight: 4, dashArray: '10 7', interactive: false }).addTo(schicht);
+            mess.p.forEach((p) => L.circleMarker(p, { radius: 5, color: '#fff', weight: 2, fillColor: FARBE_MASS, fillOpacity: 1, interactive: false }).addTo(schicht));
+            if (mess.p.length > 1) massLabel(mess, true).addTo(schicht);
+        }
     }
-    zeichneAlles();
 
+    // ----- Messen -----
+    const messLeiste = () => {
+        const z = $('#mess-leiste');
+        z.hidden = modus !== 'messen';
+        if (z.hidden) return;
+        const l = mess ? geoLaenge(mess.p) : 0;
+        z.innerHTML = `<b>${mess && mess.p.length > 1 ? `${meterText(l)} · ca. ${Math.ceil(l / 20)} B-Schläuche (20 m)` : 'Ersten und weitere Punkte antippen'}</b>
+            <button class="chip" data-mess="zurueck">Punkt zurück</button>
+            <button class="chip" data-mess="fertig">Speichern</button>
+            <button class="chip" data-mess="verwerfen">Verwerfen</button>
+            <button class="chip" data-mess="pumpen">Pumpen berechnen</button>`;
+    };
+    const messSpeichern = () => {
+        if (mess && mess.p.length > 1) { elemente.push({ id: neueId(), typ: 'mass', p: mess.p }); sichere(); toast(`Messung gespeichert: ${meterText(geoLaenge(mess.p))}`); }
+        mess = null;
+    };
+
+    // ----- Ebenen-Panel -----
+    function ebenenPanel() {
+        const p = $('#ebenen-panel');
+        const m = ebMitte();
+        const w = keuleWind(eb, aktuell && aktuell.wetter);
+        const k = eb.keule;
+        p.innerHTML = `
+            <div class="eb-zeile"><button class="chip${eb.absperr.an ? ' an' : ''}" data-eb="absperr">${eb.absperr.an ? '☑' : '☐'} Absperrbereich</button>
+                ${RADIEN.map((r) => `<button class="chip klein${eb.absperr.radien.includes(r) ? ' an' : ''}" data-radius="${r}">${meterText(r)}</button>`).join('')}</div>
+            <div class="eb-zeile"><button class="chip${k.an ? ' an' : ''}" data-eb="keule">${k.an ? '☑' : '☐'} Ausbreitungskeule</button>
+                <span class="klein-text">Länge</span>${KEULE_LAENGEN.map((v) => `<button class="chip klein${k.laenge === v ? ' an' : ''}" data-klaenge="${v}">${meterText(v)}</button>`).join('')}
+                <span class="klein-text">Öffnung</span>${KEULE_WINKEL.map((v) => `<button class="chip klein${k.winkel === v ? ' an' : ''}" data-kwinkel="${v}">${v}°</button>`).join('')}</div>
+            <div class="eb-zeile"><span class="klein-text">Wind aus</span>
+                <button class="chip klein${k.quelle === 'wetter' ? ' an' : ''}" data-kwind="wetter">Wetterdaten</button>
+                ${RICHTUNGEN8.map((r, i) => `<button class="chip klein${k.quelle === 'hand' && k.windAus === i * 45 ? ' an' : ''}" data-kwind="${i * 45}">${r}</button>`).join('')}
+                <button class="chip klein${k.quelle === 'um' ? ' an' : ''}" data-kwind="um">umlaufend</button></div>
+            <div class="eb-zeile klein-text">${k.an ? (w ? esc(w.text) : (k.quelle === 'wetter' ? 'Noch keine Wetterdaten – Richtung von Hand wählen oder <button class="chip klein" data-eb="wetter">Wetter abrufen</button>' : 'Windrichtung wählen')) : ''}
+                ${k.an && w && w.schwach ? '<b style="color:#b71c1c">Schwacher Wind: Gefahr rundum möglich, Kreis beachten.</b>' : ''}</div>
+            <div class="eb-zeile"><span class="klein-text">Mittelpunkt: ${eb.mitte ? 'gesetzt' : (hatOrt ? 'Einsatzstelle' : 'nicht gesetzt')}</span>
+                <button class="chip klein${modus === 'mitte' ? ' an' : ''}" data-eb="mitte">Mittelpunkt setzen</button>
+                ${eb.mitte && hatOrt ? '<button class="chip klein" data-eb="mitte-weg">Zurück auf Einsatzstelle</button>' : ''}
+                ${!m && (eb.absperr.an || k.an) ? '<b style="color:#b71c1c">Mittelpunkt auf der Karte setzen</b>' : ''}</div>`;
+        $('#ebenen-knopf').classList.toggle('an', !p.hidden || eb.absperr.an || eb.keule.an);
+    }
+    $('#ebenen-panel').addEventListener('click', async (ev) => {
+        const b = ev.target.closest('button');
+        if (!b) return;
+        ev.stopPropagation();
+        if (b.dataset.eb === 'absperr') { eb.absperr.an = !eb.absperr.an; if (eb.absperr.an && !eb.absperr.radien.length) eb.absperr.radien = [100]; }
+        if (b.dataset.eb === 'keule') eb.keule.an = !eb.keule.an;
+        if (b.dataset.radius) {
+            const r = Number(b.dataset.radius);
+            eb.absperr.radien = eb.absperr.radien.includes(r) ? eb.absperr.radien.filter((x) => x !== r) : [...eb.absperr.radien, r];
+            eb.absperr.an = eb.absperr.radien.length > 0;
+        }
+        if (b.dataset.klaenge) { eb.keule.laenge = Number(b.dataset.klaenge); eb.keule.an = true; }
+        if (b.dataset.kwinkel) { eb.keule.winkel = Number(b.dataset.kwinkel); eb.keule.an = true; }
+        if (b.dataset.kwind) {
+            const v = b.dataset.kwind;
+            if (v === 'wetter' || v === 'um') eb.keule.quelle = v;
+            else { eb.keule.quelle = 'hand'; eb.keule.windAus = Number(v); }
+            eb.keule.an = true;
+        }
+        if (b.dataset.eb === 'wetter') {
+            b.disabled = true; b.textContent = 'Wird abgerufen …';
+            try { await holeEinsatzWetter(aktuell); } catch (err) { alert(`Wetter konnte nicht abgerufen werden: ${err.name === 'AbortError' ? 'keine Antwort (Netz?)' : err.message}`); }
+        }
+        if (b.dataset.eb === 'mitte') { setzeModus(modus === 'mitte' ? 'ansehen' : 'mitte'); return; }
+        if (b.dataset.eb === 'mitte-weg') eb.mitte = null;
+        if ((eb.absperr.an || eb.keule.an) && !ebMitte()) setzeModus('mitte');
+        ebenenPanel(); zeichneEbenen(); sichere();
+    });
+    zeichneEbenen();
+    zeichneAlles();
+    ebenenPanel();
+
+    let panelWarOffen = false;
     const setzeModus = (m) => {
+        if (modus === 'messen' && m !== 'messen') messSpeichern();
+        // Zum Setzen des Mittelpunkts die Ebenen-Auswahl einklappen, damit die Karte frei ist
+        if (m === 'mitte' && modus !== 'mitte') { panelWarOffen = !$('#ebenen-panel').hidden; $('#ebenen-panel').hidden = true; }
+        if (modus === 'mitte' && m !== 'mitte' && panelWarOffen) $('#ebenen-panel').hidden = false;
         modus = m;
+        if (m === 'messen' && !mess) mess = { p: [] };
         $$('[data-modus]').forEach((b) => b.classList.toggle('an', b.dataset.modus === m));
         $('#textwahl').hidden = m !== 'text';
         $('#modus-hilfe').textContent = hilfe[m];
         if (m === 'ansehen') { karte.dragging.enable(); karte.touchZoom.enable(); } else { karte.dragging.disable(); karte.touchZoom.disable(); }
+        messLeiste();
+        ebenenPanel();
         zeichneAlles();
     };
 
@@ -332,7 +648,7 @@ function karteTab(e, el) {
 
     $('#werkzeuge').addEventListener('click', (ev) => {
         const b = ev.target.closest('button');
-        if (!b) return;
+        if (!b || b.closest('#ebenen-panel')) return;
         if (b.dataset.modus) setzeModus(b.dataset.modus);
         if (b.dataset.farbe) { farbe = b.dataset.farbe; $$('.farbe').forEach((x) => x.classList.toggle('an', x === b)); }
         if (b.dataset.breite) { breite = Number(b.dataset.breite); $$('[data-breite]').forEach((x) => x.classList.toggle('an', x === b)); }
@@ -341,8 +657,17 @@ function karteTab(e, el) {
             $$('[data-text]').forEach((x) => x.classList.toggle('an', x === b));
             toast('Jetzt auf die Karte tippen');
         }
+        if (b.dataset.mess === 'zurueck' && mess) { mess.p.pop(); zeichneAlles(); messLeiste(); }
+        if (b.dataset.mess === 'verwerfen') { mess = { p: [] }; zeichneAlles(); messLeiste(); }
+        if (b.dataset.mess === 'fertig') { messSpeichern(); mess = { p: [] }; zeichneAlles(); messLeiste(); }
+        if (b.dataset.mess === 'pumpen') pumpenDialog(mess && mess.p.length > 1 ? geoLaenge(mess.p) : 0);
+        if (b.dataset.aktion === 'pumpen') {
+            const letzte = [...elemente].reverse().find((x) => x.typ === 'mass');
+            pumpenDialog(mess && mess.p.length > 1 ? geoLaenge(mess.p) : (letzte ? geoLaenge(letzte.p) : 0));
+        }
+        if (b.dataset.aktion === 'ebenen') { $('#ebenen-panel').hidden = !$('#ebenen-panel').hidden; ebenenPanel(); }
         if (b.dataset.aktion === 'zurueck' && elemente.length) { elemente.pop(); zeichneAlles(); sichere(); }
-        if (b.dataset.aktion === 'leeren' && elemente.length && confirm('Alle Zeichnungen und Beschriftungen löschen?')) { elemente = []; zeichneAlles(); sichere(); }
+        if (b.dataset.aktion === 'leeren' && elemente.length && confirm('Alle Zeichnungen, Messungen und Beschriftungen löschen? (Ebenen bleiben)')) { elemente = []; zeichneAlles(); sichere(); }
         if (b.dataset.aktion === 'zentrieren') karte.setView(mitte, hatOrt ? 17 : 13);
     });
 
@@ -364,6 +689,7 @@ function karteTab(e, el) {
     let strich = null, linie = null, zeiger = null, rahmen = 0;
     const cpunkt = (ev) => { const r = box.getBoundingClientRect(); return L.point(ev.clientX - r.left, ev.clientY - r.top); };
     const punkt = (ev) => karte.containerPointToLatLng(cpunkt(ev));
+    const rund = (p) => [+p.lat.toFixed(7), +p.lng.toFixed(7)];
     box.addEventListener('pointerdown', (ev) => {
         if (ev.target.closest('.leaflet-control')) return;
         const label = ev.target.closest('[data-el]') || (ev.target.closest('.kt') && ev.target.closest('.kt').querySelector('[data-el]'));
@@ -373,9 +699,25 @@ function karteTab(e, el) {
             if (!weg) {
                 const pt = cpunkt(ev);
                 let best = 16;
-                for (const x of elemente) if (x.typ === 'linie') { const d = abstand(pt, x); if (d < best) { best = d; weg = x.id; } }
+                for (const x of elemente) if (x.typ === 'linie' || x.typ === 'mass') { const d = abstand(pt, x); if (d < best) { best = d; weg = x.id; } }
             }
             if (weg) { elemente = elemente.filter((x) => x.id !== weg); zeichneAlles(); sichere(); }
+            return;
+        }
+        if (modus === 'mitte') {
+            ev.stopPropagation(); ev.preventDefault();
+            eb.mitte = rund(punkt(ev));
+            sichere();
+            setzeModus('ansehen');
+            zeichneEbenen(); ebenenPanel();
+            toast('Mittelpunkt gesetzt');
+            return;
+        }
+        if (modus === 'messen') {
+            ev.stopPropagation(); ev.preventDefault();
+            if (!mess) mess = { p: [] };
+            mess.p.push(rund(punkt(ev)));
+            zeichneAlles(); messLeiste();
             return;
         }
         if (modus === 'text') {
@@ -386,8 +728,7 @@ function karteTab(e, el) {
             if (t === '') t = prompt('Text für die Karte:') || '';
             t = t.trim();
             if (!t) return;
-            const p = punkt(ev);
-            elemente.push({ id: neueId(), typ: 'text', t: t.slice(0, 40), f: farbe, p: [+p.lat.toFixed(7), +p.lng.toFixed(7)] });
+            elemente.push({ id: neueId(), typ: 'text', t: t.slice(0, 40), f: farbe, p: rund(punkt(ev)) });
             zeichneAlles(); sichere();
             return;
         }
@@ -397,8 +738,7 @@ function karteTab(e, el) {
         ev.stopPropagation(); ev.preventDefault();
         zeiger = ev.pointerId;
         box.setPointerCapture && box.setPointerCapture(ev.pointerId);
-        const p = punkt(ev);
-        strich = { id: neueId(), typ: 'linie', f: farbe, w: breite, p: [[+p.lat.toFixed(7), +p.lng.toFixed(7)]] };
+        strich = { id: neueId(), typ: 'linie', f: farbe, w: breite, p: [rund(punkt(ev))] };
         linie = L.polyline(strich.p, { color: farbe, weight: breite, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(schicht);
     }, true);
     box.addEventListener('pointermove', (ev) => {
@@ -408,7 +748,7 @@ function karteTab(e, el) {
         const letzter = strich.p[strich.p.length - 1];
         const a1 = karte.latLngToContainerPoint(L.latLng(letzter[0], letzter[1])), a2 = karte.latLngToContainerPoint(p);
         if (a1.distanceTo(a2) < 2) return;
-        strich.p.push([+p.lat.toFixed(7), +p.lng.toFixed(7)]);
+        strich.p.push(rund(p));
         if (!rahmen) rahmen = requestAnimationFrame(() => { rahmen = 0; linie && linie.setLatLngs(strich.p); });
     }, true);
     const ende = (ev) => {
@@ -421,7 +761,7 @@ function karteTab(e, el) {
     };
     box.addEventListener('pointerup', ende, true);
     box.addEventListener('pointercancel', ende, true);
-    // Leaflet hört zusätzlich auf touchstart/mousedown: beim Zeichnen, Beschriften, Radieren und mit dem Apple Pencil nicht weitergeben,
+    // Leaflet hört zusätzlich auf touchstart/mousedown: beim Zeichnen, Beschriften, Messen, Radieren und mit dem Apple Pencil nicht weitergeben,
     // sonst verschiebt sich die Karte unter dem Stift. Ausnahme: Beschriftung im Modus "Verschieben" (zum Ziehen).
     box.addEventListener('touchstart', (ev) => {
         if (ev.target.closest('.leaflet-control')) return;
@@ -432,6 +772,14 @@ function karteTab(e, el) {
         if (modus === 'ansehen' && ev.target.closest('.kt')) return;
         if (zeiger !== null || modus !== 'ansehen') ev.stopPropagation();
     }, true);
+    // Laufende Messung nicht verlieren, wenn der Reiter gewechselt wird
+    const einsatzId = e.id;
+    window.addEventListener('hashchange', () => {
+        if (!mess || mess.p.length < 2) return;
+        const neu = { id: neueId(), typ: 'mass', p: mess.p };
+        mess = null;
+        DB.aendere(einsatzId, (d) => { d.karte = { ...(d.karte || {}), elemente: [...((d.karte && d.karte.elemente) || []), neu] }; return d; });
+    }, { once: true });
 }
 
 // ---------- Ablauf: Führungskreislauf (FwDV 100), Notizen, Kräfte ----------
@@ -681,11 +1029,21 @@ function feldHtml(e, f) {
                     ? `<select data-tab="${f.k}" data-zeile="${i}" data-spalte="${s.k}">${s.opt.map((o) => `<option${z[s.k] === o ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`
                     : `<input data-tab="${f.k}" data-zeile="${i}" data-spalte="${s.k}" value="${esc(z[s.k] || '')}">`}</td>`).join('')}
                     <td class="k"><button type="button" class="mini" data-tab-del="${f.k}" data-zeile="${i}" aria-label="Zeile löschen">✕</button></td></tr>`).join('')}</tbody></table>
+                ${schnellHtml(e, f, zeilen)}
                 <div><button type="button" class="knopf zweit klein mt" data-tab-add="${f.k}">+ Zeile</button></div></div>`;
         }
         default:
             return `<label class="feld${ganz}"><span>${esc(f.l)}</span><input id="${id}" data-k="${f.k}" value="${esc(w)}"${f.ph ? ` placeholder="${esc(f.ph)}"` : ''}></label>`;
     }
+}
+
+/** Auswahlknöpfe unter einer Tabelle: legen eine Zeile mit diesem Eintrag an */
+function schnellHtml(e, f, zeilen) {
+    const liste = typeof f.schnell === 'function' ? f.schnell(e) : (f.schnell || []);
+    if (!liste.length) return '';
+    const sp = f.spalten[0].k;
+    const vorhanden = new Set(zeilen.map((z) => z[sp]));
+    return `<div class="chips mt">${liste.map((o) => `<button type="button" class="chip klein${f.einmalig && vorhanden.has(o) ? ' an' : ''}" data-tab-schnell="${f.k}" data-wert="${esc(o)}">+ ${esc(o)}</button>`).join('')}</div>`;
 }
 
 function ausgefuellt(e, abschnitt) {
@@ -760,12 +1118,16 @@ function formularVerhalten(el, abschnitte, merkeOffen) {
             inp.value = f && f.jetzt === 'uhr' ? `${uhr(n)} Uhr` : f && f.jetzt === 'datumuhr' ? `${datum(n)}, ${uhr(n)} Uhr` : `${uhr(n)} Uhr (${dtg(n)})`;
             setze(k, inp.value, true);
         }
-        if (b.dataset.tabAdd || b.dataset.tabDel) {
-            const k = b.dataset.tabAdd || b.dataset.tabDel;
+        if (b.dataset.tabAdd || b.dataset.tabDel || b.dataset.tabSchnell) {
+            const k = b.dataset.tabAdd || b.dataset.tabDel || b.dataset.tabSchnell;
             const { f } = feldDef(k);
             let zeilen = JSON.parse(JSON.stringify(feldWert(aktuell, f)));
             if (b.dataset.tabAdd) zeilen.push({});
-            else zeilen = zeilen.filter((_, i) => i !== Number(b.dataset.zeile));
+            else if (b.dataset.tabSchnell) {
+                const sp = f.spalten[0].k;
+                if (f.einmalig && zeilen.some((z) => z[sp] === b.dataset.wert)) { toast(`${b.dataset.wert} steht schon in der Liste`); return; }
+                zeilen.push({ [sp]: b.dataset.wert });
+            } else zeilen = zeilen.filter((_, i) => i !== Number(b.dataset.zeile));
             await setze(k, zeilen, true);
             const det = b.closest('[data-abschnitt]');
             const sec = abschnitte.find((s) => s.id === det.dataset.abschnitt);
@@ -892,6 +1254,173 @@ async function erstelleReaPdf(e) {
         doc.text(pdfText(`Einsatz ${datum(e.angelegt)} ${uhr(e.angelegt)} Uhr · erstellt ${datum(Date.now())} ${uhr(Date.now())}${geraet ? ` auf ${geraet}` : ''} · vertraulich (Gesundheitsdaten)`), L0, 290);
     }
     return { blob: doc.output('blob'), name: `Reanimationsprotokoll ${datum(e.angelegt)} ${uhr(e.angelegt).replace(':', '-')}.pdf` };
+}
+
+// ---------- Einsatzprotokoll (Nachbereitung, eigenes PDF) ----------
+const protAusgefuellt = (e) => EP.some((sct) => sct.felder.some((f) => {
+    const w = (e.blatt || {})[f.k];
+    return w !== undefined && (Array.isArray(w) ? w.length > 0 : String(w).trim() !== '');
+}));
+
+function protTab(e, el) {
+    el.innerHTML = `
+        <p class="klein-text" style="margin-top:0">Für die Nachbereitung: Zeiten, Fahrten mit Sonderrechten, Verbrauchsmaterial, Defekte, Reinigung und besondere Vorkommnisse. Vorbelegte Felder kommen aus Alarm, Kräften und Arbeitsblatt.</p>
+        ${EP.map((s) => `<section class="karte-box abschnitt" data-abschnitt="${s.id}" style="padding:0">
+            <div style="padding:14px 16px 4px"><h2>${esc(s.titel)}</h2><div class="klein-text">${esc(s.unter)}</div></div>
+            <div class="formular" style="padding:8px 16px 16px">${s.felder.map((f) => feldHtml(e, f)).join('')}</div>
+        </section>`).join('')}
+        <section class="karte-box mt">
+            <h3>Protokoll weitergeben</h3>
+            <p class="klein-text" style="margin-top:0">Eigenes PDF nur mit diesem Protokoll (z. B. für Wehrführung, Gerätewart, Abrechnung). Kann Angaben zum Verursacher enthalten – nur an die zuständige Stelle weitergeben.</p>
+            <div class="reihe"><button class="knopf" id="prot-pdf">PDF erstellen</button><button class="knopf gefahr" id="prot-leeren">Protokoll leeren</button></div>
+            <div id="prot-fertig" hidden class="mt">
+                <p class="klein-text" id="prot-name"></p>
+                <div class="reihe">
+                    <button class="knopf" id="prot-mail">Per Mail senden</button>
+                    <button class="knopf zweit" id="prot-ansehen">Ansehen</button>
+                    <button class="knopf zweit" id="prot-teilen">AirDrop / Drucken / Speichern</button>
+                </div>
+            </div>
+        </section>`;
+    formularVerhalten(el, EP);
+
+    let pdf = null;
+    $('#prot-pdf').onclick = async () => {
+        const k = $('#prot-pdf');
+        k.disabled = true; k.textContent = 'PDF wird erstellt …';
+        try {
+            await new Promise((r) => setTimeout(r, 450)); // laufende Eingaben zuerst speichern
+            pdf = await erstelleProtPdf(await DB.hole(aktuell.id));
+            $('#prot-name').textContent = `Fertig: ${pdf.name}`;
+            $('#prot-fertig').hidden = false;
+            k.textContent = 'PDF neu erstellen';
+        } catch (err) { console.error(err); alert(`PDF konnte nicht erstellt werden: ${err.message}`); k.textContent = 'PDF erstellen'; }
+        k.disabled = false;
+    };
+    $('#prot-mail').onclick = () => {
+        const a = aktuell.alarm || {};
+        const betreff = `Einsatzprotokoll ${a.sw || ''} vom ${datum(aktuell.angelegt)}`.replace(/\s+/g, ' ').trim();
+        teileDatei(pdf.blob, pdf.name, { title: betreff, text: `${betreff}, ${uhr(aktuell.angelegt)} Uhr${a.enr ? `, Einsatznummer ${a.enr}` : ''}\n\nDas Protokoll ist als PDF angehängt.` });
+    };
+    $('#prot-ansehen').onclick = () => {
+        const url = URL.createObjectURL(pdf.blob);
+        const l = document.createElement('a'); l.href = url; l.target = '_blank'; l.rel = 'noopener';
+        document.body.appendChild(l); l.click(); l.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5 * 60 * 1000);
+    };
+    $('#prot-teilen').onclick = () => teileDatei(pdf.blob, pdf.name);
+    $('#prot-leeren').onclick = async () => {
+        if (!confirm('Alle Angaben im Einsatzprotokoll löschen? Vorbelegte Felder werden wieder aus dem Einsatz übernommen.')) return;
+        const keys = EP.flatMap((s) => s.felder.map((f) => f.k));
+        await aendere((d) => { const b = { ...(d.blatt || {}) }; keys.forEach((k) => delete b[k]); d.blatt = b; return d; }, true);
+        zeigeEinsatz(aktuell, 'prot');
+    };
+}
+
+async function erstelleProtPdf(e) {
+    if (!window.jspdf) await ladeSkript('https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js');
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+    const a = e.alarm || {};
+    const pdfText = (t) => String(t).replace(/→/g, '->').replace(/[^\n\x20-\x7E\xA0-\xFF€‚„…†‡‰‹›‘’“”•–—™]/g, '?');
+    const L0 = 15, B = 180, UNTEN = 280;
+    let y = 0;
+    const kopf = () => {
+        doc.setFillColor(183, 28, 28); doc.rect(0, 0, 210, 22, 'F');
+        doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
+        doc.text('FEUERWEHR REKEN', L0, 8);
+        doc.setFontSize(15); doc.text(pdfText(`Einsatzprotokoll: ${a.sw || 'ohne Stichwort'}${e.test ? ' (TEST)' : ''}`), L0, 16);
+        doc.setTextColor(0, 0, 0);
+        y = 30;
+    };
+    const platz = (h) => { if (y + h > UNTEN) { doc.addPage(); kopf(); } };
+    const titel = (t, unter) => {
+        platz(16);
+        y += 2;
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(150, 0, 0);
+        doc.text(pdfText(t), L0, y);
+        if (unter) { doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(110, 110, 110); doc.text(pdfText(unter), L0 + B, y, { align: 'right' }); }
+        y += 2; doc.setDrawColor(200, 200, 200); doc.line(L0, y, L0 + B, y); y += 5;
+        doc.setTextColor(0, 0, 0);
+    };
+    const wertText = (f) => {
+        const w = feldWert(e, f);
+        if (f.t === 'wahl') return f.opt.map((o) => `${w === o ? '[X]' : '[  ]'} ${o}`).join('    ');
+        if (f.t === 'mehr') return (Array.isArray(w) ? w : []).join(', ');
+        return String(w || '');
+    };
+    // Felder in zwei Spalten, wenn "halb", sonst über die ganze Breite
+    const felder = (liste) => {
+        let i = 0;
+        while (i < liste.length) {
+            const paar = liste[i].halb && liste[i + 1] && liste[i + 1].halb ? [liste[i], liste[i + 1]] : [liste[i]];
+            const bw = paar.length === 2 ? (B - 6) / 2 : B;
+            const inhalte = paar.map((f) => doc.splitTextToSize(pdfText(wertText(f) || ' '), bw - 4));
+            const h = Math.max(...inhalte.map((z, j) => Math.max(paar[j].t === 'area' ? 14 : 7.5, z.length * 4.8 + 2.5)));
+            platz(h + 10);
+            paar.forEach((f, j) => {
+                const x = L0 + j * (bw + 6);
+                doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5); doc.setTextColor(70, 70, 70);
+                doc.text(pdfText(f.l), x, y);
+                doc.setDrawColor(190, 190, 190); doc.rect(x, y + 1.5, bw, h);
+                doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5); doc.setTextColor(0, 0, 0);
+                doc.text(inhalte[j], x + 2, y + 6);
+            });
+            y += h + 7;
+            i += paar.length;
+        }
+    };
+    const tabelle = (f) => {
+        const zeilen = (feldWert(e, f) || []).filter((z) => f.spalten.some((s) => String(z[s.k] || '').trim()));
+        const gewicht = f.spalten.map((s) => (s.k === 'bem' ? 2.2 : s.opt || s.k === 'km' || s.k === 'menge' || s.k === 'anzahl' ? 0.8 : 1.5));
+        const summe = gewicht.reduce((p, q) => p + q, 0);
+        const breiten = gewicht.map((g) => (B * g) / summe);
+        const kopfzeile = () => {
+            platz(16);
+            doc.setFillColor(238, 238, 238); doc.rect(L0, y, B, 7, 'F');
+            doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(50, 50, 50);
+            let x = L0;
+            f.spalten.forEach((s, i) => { doc.text(pdfText(s.l), x + 1.5, y + 4.8); x += breiten[i]; });
+            y += 7;
+        };
+        kopfzeile();
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(0, 0, 0);
+        const liste = zeilen.length ? zeilen : [{}, {}]; // leere Zeilen zum Nachtragen von Hand
+        for (const z of liste) {
+            const inhalte = f.spalten.map((s, i) => doc.splitTextToSize(pdfText(z[s.k] || ''), breiten[i] - 3));
+            const h = Math.max(7, ...inhalte.map((t) => t.length * 4.6 + 2.5));
+            if (y + h > UNTEN) { doc.addPage(); kopf(); kopfzeile(); doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(0, 0, 0); }
+            let x = L0;
+            doc.setDrawColor(200, 200, 200);
+            f.spalten.forEach((s, i) => { doc.rect(x, y, breiten[i], h); doc.text(inhalte[i], x + 1.5, y + 4.8); x += breiten[i]; });
+            y += h;
+        }
+        y += 6;
+    };
+    kopf();
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(60, 60, 60);
+    doc.text(pdfText([`${datum(e.angelegt)} ${uhr(e.angelegt)} Uhr`, a.enr ? `ENR ${a.enr}` : '', [a.so || a.obj, a.adr].filter((x) => x).join(', ')].filter((x) => x).join(' · ')), L0, y);
+    y += 6; doc.setTextColor(0, 0, 0);
+    for (const s of EP) {
+        titel(s.titel, s.unter);
+        const normal = s.felder.filter((f) => f.t !== 'tabelle');
+        if (normal.length) felder(normal);
+        s.felder.filter((f) => f.t === 'tabelle').forEach(tabelle);
+    }
+    platz(24);
+    y += 6;
+    doc.setDrawColor(120, 120, 120);
+    doc.line(L0, y + 10, L0 + 80, y + 10); doc.line(L0 + 100, y + 10, L0 + B, y + 10);
+    doc.setFontSize(8.5); doc.setTextColor(90, 90, 90);
+    doc.text('Datum, Unterschrift Ersteller', L0, y + 14); doc.text('Kenntnis genommen (Wehrführung)', L0 + 100, y + 14);
+    const n = doc.getNumberOfPages();
+    const geraet = (await DB.einst('geraetename')) || '';
+    for (let i = 1; i <= n; i++) {
+        doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120, 120, 120);
+        doc.text(pdfText(`Einsatz ${datum(e.angelegt)} ${uhr(e.angelegt)} Uhr · erstellt ${datum(Date.now())} ${uhr(Date.now())}${geraet ? ` auf ${geraet}` : ''} · Seite ${i} von ${n}`), L0, 290);
+    }
+    const name = `Einsatzprotokoll ${datum(e.angelegt)} ${a.sw || ''}.pdf`.replace(/[^\wäöüÄÖÜß .-]/g, '').replace(/\s+/g, ' ').replace(' .pdf', '.pdf');
+    return { blob: doc.output('blob'), name };
 }
 
 // ---------- Arbeitsblatt zum Zeichnen (Vorlage + Apple Pencil) ----------
@@ -1138,6 +1667,10 @@ function fuehreZusammen(ziel, q, von) {
     z.karte = z.karte || { elemente: [] };
     const kIds = new Set((z.karte.elemente || []).map(schluessel));
     for (const x of ((q.karte && q.karte.elemente) || [])) if (!kIds.has(schluessel(x))) { z.karte.elemente = [...(z.karte.elemente || []), x]; zahl.karte++; }
+    // Ebenen und Wetter nur übernehmen, wenn hier noch nichts eingestellt ist
+    const ebAn = (x) => x && ((x.absperr && x.absperr.an) || (x.keule && x.keule.an));
+    if (q.karte && ebAn(q.karte.ebenen) && !ebAn(z.karte.ebenen)) { z.karte.ebenen = q.karte.ebenen; zahl.karte++; }
+    if (q.wetter && (!z.wetter || (q.wetter.abgerufen || 0) > (z.wetter.abgerufen || 0))) z.wetter = q.wetter;
     // Zeichenblatt
     z.zeichnung = z.zeichnung || {};
     for (const [seite, liste] of Object.entries(q.zeichnung || {})) {
@@ -1159,7 +1692,7 @@ function fuehreZusammen(ziel, q, von) {
             continue;
         }
         let label = k;
-        for (const sct of [...BLATT, ...REA]) for (const f of sct.felder) if (f.k === k) label = f.l;
+        for (const sct of [...BLATT, ...REA, ...EP]) for (const f of sct.felder) if (f.k === k) label = f.l;
         const notiz = `[${von}] abweichend im Arbeitsblatt – ${label}: ${w}`;
         if ((z.vorgang || []).some((v) => v.text === notiz)) continue; // schon einmal übernommen
         z.vorgang = [...(z.vorgang || []), { id: neueId(), typ: 'notiz', zeit: uhr(jetzt), text: notiz }];
@@ -1428,8 +1961,11 @@ async function kartenBild(e, breite = 1400, hoehe = 900, ebeneId) {
     const punkteAlle = [];
     if (Number.isFinite(lat) && Number.isFinite(lon)) punkteAlle.push([lat, lon]);
     for (const x of ((e.karte && e.karte.elemente) || [])) {
-        if (x.typ === 'linie') punkteAlle.push(...x.p); else punkteAlle.push(x.p);
+        if (x.typ === 'linie' || x.typ === 'mass') punkteAlle.push(...x.p); else punkteAlle.push(x.p);
     }
+    const eb = normEbenen(e.karte && e.karte.ebenen);
+    const formen = ebenenFormen(eb, eb.mitte || (Number.isFinite(lat) && Number.isFinite(lon) ? [lat, lon] : null), e.wetter);
+    for (const f of formen) punkteAlle.push(...f.p, f.textP);
     if (punkteAlle.length === 0) return null;
     const proj = (p, z) => {
         const s = 256 * 2 ** z, sin = Math.sin(p[0] * Math.PI / 180);
@@ -1470,6 +2006,22 @@ async function kartenBild(e, breite = 1400, hoehe = 900, ebeneId) {
     // Lässt der Kartendienst keine Übernahme ins Bild zu, die Straßenkarte nehmen
     if (geladen === 0 && ebeneId !== 'osm') return kartenBild(e, breite, hoehe, 'osm');
     const P = (p) => { const q = proj(p, z); return [q[0] - x0, q[1] - y0]; };
+    const pfad = (liste) => { g.beginPath(); liste.forEach((p, i) => { const [px, py] = P(p); if (i) g.lineTo(px, py); else g.moveTo(px, py); }); };
+    const schild = (t, p, farbe, fett = 22) => {
+        const [px, py] = P(p);
+        g.font = `bold ${fett}px -apple-system, Helvetica, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+        const w = g.measureText(t).width + 14;
+        g.fillStyle = 'rgba(255,255,255,.92)'; g.fillRect(px - w / 2, py - 16, w, 32);
+        g.strokeStyle = farbe; g.lineWidth = 3; g.setLineDash([]); g.strokeRect(px - w / 2, py - 16, w, 32);
+        g.fillStyle = farbe; g.fillText(t, px, py + 1);
+    };
+    // Ebenen (Absperrbereich, Ausbreitungskeule) unter den Zeichnungen
+    for (const f of formen) {
+        pfad(f.p);
+        if (f.typ === 'flaeche' || !f.gestrichelt) { g.globalAlpha = f.typ === 'flaeche' ? 0.25 : 0.08; g.fillStyle = f.farbe; g.fill(); g.globalAlpha = 1; }
+        g.setLineDash(f.gestrichelt ? [16, 12] : []); g.strokeStyle = f.farbe; g.lineWidth = 4; g.stroke(); g.setLineDash([]);
+    }
+    if (eb.mitte && formen.length) { const [px, py] = P(eb.mitte); g.beginPath(); g.arc(px, py, 9, 0, 2 * Math.PI); g.fillStyle = FARBE_KEULE; g.fill(); g.lineWidth = 3; g.strokeStyle = '#fff'; g.stroke(); }
     g.lineCap = 'round'; g.lineJoin = 'round';
     for (const x of ((e.karte && e.karte.elemente) || [])) {
         if (x.typ === 'linie') {
@@ -1478,19 +2030,19 @@ async function kartenBild(e, breite = 1400, hoehe = 900, ebeneId) {
             x.p.forEach((p, i) => { const [px, py] = P(p); if (i) g.lineTo(px, py); else g.moveTo(px, py); });
             g.stroke();
         }
+        if (x.typ === 'mass' && x.p.length > 1) {
+            g.strokeStyle = FARBE_MASS; g.lineWidth = 5; g.setLineDash([14, 10]);
+            pfad(x.p); g.stroke(); g.setLineDash([]);
+        }
     }
     if (Number.isFinite(lat) && Number.isFinite(lon)) {
         const [px, py] = P([lat, lon]);
         g.beginPath(); g.arc(px, py, 13, 0, 2 * Math.PI); g.fillStyle = '#d32f2f'; g.fill(); g.lineWidth = 4; g.strokeStyle = '#fff'; g.stroke();
     }
-    g.font = 'bold 22px -apple-system, Helvetica, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (const f of formen) schild(f.text, f.textP, f.farbe, 19);
     for (const x of ((e.karte && e.karte.elemente) || [])) {
-        if (x.typ !== 'text') continue;
-        const [px, py] = P(x.p);
-        const w = g.measureText(x.t).width + 14;
-        g.fillStyle = 'rgba(255,255,255,.92)'; g.fillRect(px - w / 2, py - 16, w, 32);
-        g.strokeStyle = x.f; g.lineWidth = 3; g.strokeRect(px - w / 2, py - 16, w, 32);
-        g.fillStyle = x.f; g.fillText(x.t, px, py + 1);
+        if (x.typ === 'mass' && x.p.length > 1) { const l = geoLaenge(x.p); schild(`${meterText(l)} · ${Math.ceil(l / 20)} B`, x.p[x.p.length - 1], FARBE_MASS, 19); }
+        if (x.typ === 'text') schild(x.t, x.p, x.f);
     }
     g.font = '16px -apple-system, Helvetica, sans-serif'; g.textAlign = 'right'; g.fillStyle = 'rgba(0,0,0,.7)';
     g.fillText(`Karte: ${k.attr}`, breite - 10, hoehe - 14);
@@ -1544,6 +2096,7 @@ async function erstellePdf(e) {
     zeile('Hinweise', teile(a.hw, /^Hinweis:\s*/).join('\n')); zeile('Gefahrgut', teile(a.gg, /^Gefahrstoff:\s*/).join('\n'));
     zeile('Rückmeldungen', a.rm);
     if (reaAusgefuellt(e)) zeile('Reanimation', 'Protokoll mit Patientendaten wurde separat erstellt (Reiter Reanimation).');
+    if (protAusgefuellt(e)) zeile('Einsatzprotokoll', 'Verbrauchsmaterial, Fahrten, Defekte und Vorkommnisse im separaten Einsatzprotokoll (Reiter Protokoll).');
     zeile('Koordinaten', a.lat && a.lon ? `${a.lat}, ${a.lon}  (UTM ${utmText(a.lat, a.lon)})` : '');
 
     const bild = await kartenBild(e);
@@ -1553,6 +2106,20 @@ async function erstellePdf(e) {
         neueSeiteWennNoetig(h + 2);
         doc.addImage(bild, 'JPEG', L0, y, B, h);
         y += h + 3;
+    }
+    const ebP = normEbenen(e.karte && e.karte.ebenen);
+    if (ebP.absperr.an) zeile('Absperrbereich', `Radius ${[...ebP.absperr.radien].sort((p, q) => p - q).map(meterText).join(' / ')}${ebP.mitte ? ' um gesetzten Mittelpunkt' : ' um die Einsatzstelle'}`);
+    if (ebP.keule.an) {
+        const w = keuleWind(ebP, e.wetter);
+        zeile('Ausbreitungskeule', `${meterText(ebP.keule.laenge)}, Öffnung ${ebP.keule.winkel}°, ${w ? w.text : 'Windrichtung nicht festgelegt'}${w && w.schwach ? ' – schwacher Wind, Gefahr rundum möglich' : ''}`);
+    }
+    for (const x of ((e.karte && e.karte.elemente) || []).filter((m) => m.typ === 'mass' && m.p.length > 1)) {
+        const l = geoLaenge(x.p);
+        zeile('Gemessene Strecke', `${meterText(l)} (ca. ${Math.ceil(l / 20)} B-Schläuche à 20 m)`);
+    }
+    if (e.wetter) {
+        const w = e.wetter;
+        zeile('Wetter', `Wind aus ${richtung16(w.windAus)} (${Math.round(w.windAus)}°), ${zahlDe(w.wind)} km/h (${beaufort(w.wind)} Bft)${Number.isFinite(w.boeen) ? `, Böen ${zahlDe(w.boeen)} km/h` : ''}, ${zahlDe(w.temp, 1)} °C, Niederschlag ${zahlDe(w.niederschlag, 1)} l/m² – Open-Meteo, Stand ${uhr(w.abgerufen)} Uhr`);
     }
 
     if ((e.kraefte || []).length) {
@@ -1676,6 +2243,7 @@ async function zeigeEinrichtung() {
     const rolle = (await DB.einst('rolle')) || 'fuehrung';
     const wach = (await DB.einst('wachBleiben')) !== false;
     const design = (await DB.einst('design')) || 'auto';
+    const wetterAuto = !!(await DB.einst('wetterAuto'));
     const vorlage = (await DB.einst('vorlage')) || [];
     const tresor = vorlage.length ? false : await tresorVorhanden();
     const abo = await aboHolen().catch(() => null);
@@ -1724,6 +2292,9 @@ async function zeigeEinrichtung() {
                 <div class="feld"><span>Bildschirm</span><div class="chips">
                     <button type="button" class="chip${wach ? ' an' : ''}" id="e-wach">Bleibt an, solange ein offener Einsatz angezeigt wird</button></div>
                     <small>${'wakeLock' in navigator ? 'Gilt, solange die App im Vordergrund ist. Ist der Einsatz abgeschlossen, sperrt sich das iPad wieder normal.' : 'Wird auf diesem Gerät bzw. dieser iPadOS-Version nicht unterstützt.'}</small></div>
+                <div class="feld"><span>Wetter</span><div class="chips">
+                    <button type="button" class="chip${wetterAuto ? ' an' : ''}" id="e-wetter">Wetter beim Alarm automatisch abrufen</button></div>
+                    <small>Holt Wind, Temperatur und Niederschlag an der Einsatzstelle von Open-Meteo (frei, ohne Anmeldung). Dabei werden nur die Koordinaten der Einsatzstelle übertragen. Ausgeschaltet: Abruf nur über den Knopf in der Übersicht.</small></div>
                 <label class="feld"><span>Einsätze automatisch löschen nach</span><select id="e-aufb">
                     ${[[0, 'nie'], [30, '30 Tagen'], [90, '90 Tagen'], [180, '180 Tagen'], [365, '1 Jahr']].map(([v, l]) => `<option value="${v}" ${Number(aufbewahrung) === v ? 'selected' : ''}>${l}</option>`).join('')}
                 </select></label>
@@ -1806,6 +2377,11 @@ async function zeigeEinrichtung() {
             $$('[data-design]').forEach((x) => x.classList.toggle('an', x === b));
         };
     });
+    $('#e-wetter').onclick = async () => {
+        const an = !$('#e-wetter').classList.contains('an');
+        await DB.setzeEinst('wetterAuto', an);
+        $('#e-wetter').classList.toggle('an', an);
+    };
     $('#e-wach').onclick = async () => {
         const an = !$('#e-wach').classList.contains('an');
         await DB.setzeEinst('wachBleiben', an);
@@ -1933,6 +2509,14 @@ async function start() {
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     try {
         new BroadcastChannel('ffr').onmessage = async (ev) => {
+            if (ev.data && ev.data.typ === 'wetter') {
+                if (aktuell && aktuell.id === ev.data.id) {
+                    const neu = await DB.hole(ev.data.id);
+                    aktuell.wetter = neu && neu.wetter;
+                    if ($('#wetter-box')) $('#wetter-box').innerHTML = wetterHtml(aktuell);
+                }
+                return;
+            }
             if (!ev.data || ev.data.typ !== 'einsatz') return;
             await ladeListe();
             if (aktuell && aktuell.id === ev.data.id) {
