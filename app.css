@@ -435,3 +435,6 @@ table.tab input { min-height: 40px; }
 .fk-kopf small { font-weight: 400; color: var(--text2); font-size: 13px; }
 .fk-nr { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--text); color: var(--hg); font-size: 13px; }
 .fk-tab td { font-size: 14px; }
+
+.reiter a.hervor { color: var(--rot); }
+.reiter a.hervor::after { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--rot); margin-left: 6px; }

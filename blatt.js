@@ -161,3 +161,38 @@ function utmText(lat, lon) {
     const band = 'CDEFGHJKLMNPQRSTUVWX'[Math.min(19, Math.floor((lat + 80) / 8))];
     return `${zone}${band} ${Math.round(E)} ${Math.round(Nn)}`;
 }
+
+/*
+ * Reanimation – Informationsaufnahme und Übergabe (Checkliste FF Reken, 2 Seiten).
+ * Gespeichert im Einsatz unter blatt.rea_* ; erscheint NICHT im allgemeinen Einsatzbericht (Gesundheitsdaten),
+ * sondern als eigenes PDF.
+ */
+const JNU = ['Ja', 'Nein', 'Unbekannt'];
+const REA = [
+    {
+        id: 'rea1', titel: 'Seite 1 – Informationsaufnahme', unter: 'Patientenangaben für die Übergabe an Rettungsdienst / Notarzt', felder: [
+            { k: 'rea_ort', l: 'Einsatzort / Einsatznummer', t: 'text', vor: (a) => [[a.so || a.obj, a.adr].filter((x) => x).join(', '), a.enr ? `ENR ${a.enr}` : ''].filter((x) => x).join(' / ') },
+            { k: 'rea_name', l: 'Name, Vorname des Patienten', t: 'text' },
+            { k: 'rea_geb', l: 'Geburtsdatum / ungefähres Alter', t: 'text' },
+            { k: 'rea_vorher', l: 'Was ist vor dem Kreislaufstillstand passiert?', t: 'area' },
+            { k: 'rea_vorerkr', l: 'Bekannte Vorerkrankungen', t: 'area' },
+            { k: 'rea_med', l: 'Regelmäßige Medikamente (insbesondere Blutverdünner)', t: 'area' },
+            { k: 'rea_medplan', l: 'Medikamentenplan vorhanden?', t: 'wahl', opt: JNU },
+            { k: 'rea_quelle', l: 'Informationsquelle / Kontaktperson', t: 'text' },
+        ],
+    },
+    {
+        id: 'rea2', titel: 'Seite 2 – Zeitangaben & Übergabe', unter: 'Ergänzungen und Dokumentation für Rettungsdienst / Notarzt', felder: [
+            { k: 'rea_stillstand', l: 'Kreislaufstillstand: Zeitpunkt', t: 'zeit', jetzt: 'uhr', halb: true },
+            { k: 'rea_stillstand_art', l: 'Zeitpunkt ist', t: 'wahl', opt: ['beobachtet', 'geschätzt'] },
+            { k: 'rea_zuletzt', l: 'Zuletzt sicher lebend gesehen (Datum / Uhrzeit)', t: 'zeit', jetzt: 'datumuhr', halb: true },
+            { k: 'rea_beginn', l: 'Beginn der Reanimation / Ersthelfermaßnahmen', t: 'zeit', jetzt: 'uhr', halb: true },
+            { k: 'rea_aed', l: 'AED eingesetzt? Schocks abgegeben? (soweit bekannt)', t: 'text' },
+            { k: 'rea_pv', l: 'Patientenverfügung vorhanden?', t: 'wahl', opt: JNU },
+            { k: 'rea_pv_wo', l: 'Falls ja: Wo liegt die Verfügung / wer kann sie vorlegen?', t: 'text' },
+            { k: 'rea_unterlagen', l: 'Weitere Unterlagen', t: 'mehr', opt: ['Notfallpass / Arztbrief', 'Vorsorgevollmacht', 'Medikamentenplan'] },
+            { k: 'rea_hinweise', l: 'Weitere Hinweise / Rückfragen / Ansprechpartner', t: 'area' },
+            { k: 'rea_uebergabe', l: 'Informationen an Rettungsdienst / Notarzt übergeben – Uhrzeit', t: 'zeit', jetzt: 'uhr', halb: true },
+        ],
+    },
+];

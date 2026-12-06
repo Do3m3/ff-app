@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -136,7 +136,7 @@ async function route() {
 
 function kopf(e, tab) {
     const a = e.alarm || {};
-    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['fotos', 'Fotos'], ['mehr', 'Export']];
+    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['rea', 'Reanimation'], ['fotos', 'Fotos'], ['mehr', 'Export']];
     return `<div class="kopf">
         <div class="zeile">
             <a class="knopf zweit klein zurueck" href="#/">‹ Liste</a>
@@ -145,13 +145,13 @@ function kopf(e, tab) {
                 <div class="unter">${datum(e.angelegt)} · ${uhr(e.angelegt)} Uhr${a.enr ? ` · ENR ${esc(a.enr)}` : ''}${e.abgeschlossen ? ' · abgeschlossen' : ''}</div>
             </div>
         </div>
-        <nav class="reiter">${reiter.map(([k, l]) => `<a href="#/e/${encodeURIComponent(e.id)}/${k}" class="${k === tab ? 'aktiv' : ''}">${l}</a>`).join('')}</nav>
+        <nav class="reiter">${reiter.map(([k, l]) => `<a href="#/e/${encodeURIComponent(e.id)}/${k}" class="${k === tab ? 'aktiv' : ''}${k === 'rea' && /reanimation|rea\b/i.test(a.sw || '') ? ' hervor' : ''}">${l}</a>`).join('')}</nav>
     </div>`;
 }
 
 function zeigeEinsatz(e, tab) {
     const haupt = $('#haupt');
-    const inhalte = { uebersicht, karte: karteTab, ablauf, blatt: blattTab, fotos: fotosTab, mehr };
+    const inhalte = { uebersicht, karte: karteTab, ablauf, blatt: blattTab, rea: reaTab, fotos: fotosTab, mehr };
     const f = inhalte[tab] || uebersicht;
     haupt.innerHTML = kopf(e, tab) + '<div class="inhalt" id="inhalt"></div>';
     haupt.scrollTop = 0;
@@ -704,12 +704,17 @@ function blattTab(e, el) {
         </details>`).join('')}`;
     $$('.zahl', el).forEach((z) => { if (!z.textContent) z.hidden = true; });
     zeichenblatt(el).catch((err) => console.error(err));
+    formularVerhalten(el, BLATT, true);
+}
 
-    const feldDef = (k) => { for (const s of BLATT) for (const f of s.felder) if (f.k === k) return { s, f }; return {}; };
+/** Eingaben, Auswahlknöpfe, Jetzt-Knöpfe und Tabellen eines Formulars speichern (Arbeitsblatt, Reanimation) */
+function formularVerhalten(el, abschnitte, merkeOffen) {
+    const feldDef = (k) => { for (const s of abschnitte) for (const f of s.felder) if (f.k === k) return { s, f }; return {}; };
     const zaehle = (k) => {
         const { s } = feldDef(k);
         if (!s) return;
         const z = $(`[data-zahl="${s.id}"]`, el);
+        if (!z) return;
         const n = ausgefuellt(aktuell, s);
         z.textContent = n || ''; z.hidden = !n;
     };
@@ -751,8 +756,8 @@ function blattTab(e, el) {
             setze(k, $$(`[data-mehr="${k}"].an`, el).map((x) => x.dataset.wert), true);
         }
         if (b.dataset.jetzt) {
-            const k = b.dataset.jetzt, inp = $(`[data-k="${k}"]`, el);
-            inp.value = `${uhr(Date.now())} Uhr (${dtg(Date.now())})`;
+            const k = b.dataset.jetzt, inp = $(`[data-k="${k}"]`, el), { f } = feldDef(k), n = Date.now();
+            inp.value = f && f.jetzt === 'uhr' ? `${uhr(n)} Uhr` : f && f.jetzt === 'datumuhr' ? `${datum(n)}, ${uhr(n)} Uhr` : `${uhr(n)} Uhr (${dtg(n)})`;
             setze(k, inp.value, true);
         }
         if (b.dataset.tabAdd || b.dataset.tabDel) {
@@ -762,17 +767,131 @@ function blattTab(e, el) {
             if (b.dataset.tabAdd) zeilen.push({});
             else zeilen = zeilen.filter((_, i) => i !== Number(b.dataset.zeile));
             await setze(k, zeilen, true);
-            const det = b.closest('details');
-            const sec = BLATT.find((s) => s.id === det.dataset.abschnitt);
+            const det = b.closest('[data-abschnitt]');
+            const sec = abschnitte.find((s) => s.id === det.dataset.abschnitt);
             $('.formular', det).innerHTML = sec.felder.map((x) => feldHtml(aktuell, x)).join('');
         }
     });
-    el.addEventListener('toggle', () => {
+    if (merkeOffen) el.addEventListener('toggle', () => {
         const offenNeu = $$('details[open]', el).map((d) => d.dataset.abschnitt);
         aktuell.blattOffen = offenNeu;
         const fn = (d) => { d.blattOffen = offenNeu; return d; }; fn.key = 'offen';
         aendere(fn);
     }, true);
+}
+
+// ---------- Reanimation (eigenes Protokoll mit eigenem PDF) ----------
+/** Wurde im Reanimationsprotokoll etwas eingetragen? (Vorbelegung Einsatzort zählt nicht) */
+const reaAusgefuellt = (e) => REA.some((sct) => sct.felder.some((f) => {
+    const w = (e.blatt || {})[f.k];
+    return f.k !== 'rea_ort' && w !== undefined && (Array.isArray(w) ? w.length > 0 : String(w).trim() !== '');
+}));
+
+function reaTab(e, el) {
+    el.innerHTML = `
+        <div class="warnung" style="margin-bottom:12px">Während der Reanimation: Maßnahmen haben Vorrang vor der Informationsaufnahme.</div>
+        ${REA.map((s) => `<section class="karte-box abschnitt" data-abschnitt="${s.id}" style="padding:0">
+            <div style="padding:14px 16px 4px"><h2>${esc(s.titel)}</h2><div class="klein-text">${esc(s.unter)}</div></div>
+            <div class="formular" style="padding:8px 16px 16px">${s.felder.map((f) => feldHtml(e, f)).join('')}</div>
+        </section>`).join('')}
+        <div class="info mt">Hinweis: Eine Patientenverfügung unverzüglich zur ärztlichen Prüfung vorlegen. Ihr Vorliegen allein bedeutet keinen automatischen Verzicht auf Reanimation.</div>
+        <section class="karte-box mt">
+            <h3>Protokoll weitergeben</h3>
+            <p class="klein-text" style="margin-top:0">Eigenes PDF nur mit diesem Protokoll. Enthält Gesundheitsdaten des Patienten – nur an Rettungsdienst / Notarzt bzw. die zuständige Stelle weitergeben. Im allgemeinen Einsatzbericht steht nur, dass ein Protokoll erstellt wurde.</p>
+            <div class="reihe"><button class="knopf" id="rea-pdf">PDF erstellen</button><button class="knopf gefahr" id="rea-leeren">Protokoll leeren</button></div>
+            <div id="rea-fertig" hidden class="mt">
+                <p class="klein-text" id="rea-name"></p>
+                <div class="reihe">
+                    <button class="knopf" id="rea-mail">Per Mail senden</button>
+                    <button class="knopf zweit" id="rea-ansehen">Ansehen</button>
+                    <button class="knopf zweit" id="rea-teilen">AirDrop / Drucken / Speichern</button>
+                </div>
+            </div>
+        </section>`;
+    formularVerhalten(el, REA);
+
+    let pdf = null;
+    $('#rea-pdf').onclick = async () => {
+        const k = $('#rea-pdf');
+        k.disabled = true; k.textContent = 'PDF wird erstellt …';
+        try {
+            await new Promise((r) => setTimeout(r, 450)); // laufende Eingaben zuerst speichern
+            pdf = await erstelleReaPdf(await DB.hole(aktuell.id));
+            $('#rea-name').textContent = `Fertig: ${pdf.name}`;
+            $('#rea-fertig').hidden = false;
+            k.textContent = 'PDF neu erstellen';
+        } catch (err) { alert(`PDF konnte nicht erstellt werden: ${err.message}`); k.textContent = 'PDF erstellen'; }
+        k.disabled = false;
+    };
+    $('#rea-mail').onclick = () => {
+        const a = aktuell.alarm || {};
+        const betreff = `Reanimationsprotokoll vom ${datum(aktuell.angelegt)}`;
+        teileDatei(pdf.blob, pdf.name, { title: betreff, text: `${betreff}, ${uhr(aktuell.angelegt)} Uhr${a.enr ? `, Einsatznummer ${a.enr}` : ''}\n\nDas Protokoll ist als PDF angehängt. Es enthält Gesundheitsdaten – bitte vertraulich behandeln.` });
+    };
+    $('#rea-ansehen').onclick = () => {
+        const url = URL.createObjectURL(pdf.blob);
+        const l = document.createElement('a'); l.href = url; l.target = '_blank'; l.rel = 'noopener';
+        document.body.appendChild(l); l.click(); l.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5 * 60 * 1000);
+    };
+    $('#rea-teilen').onclick = () => teileDatei(pdf.blob, pdf.name);
+    $('#rea-leeren').onclick = async () => {
+        if (!confirm('Alle Angaben im Reanimationsprotokoll löschen?')) return;
+        const keys = REA.flatMap((s) => s.felder.map((f) => f.k));
+        await aendere((d) => { const b = { ...(d.blatt || {}) }; keys.forEach((k) => delete b[k]); d.blatt = b; return d; }, true);
+        zeigeEinsatz(aktuell, 'rea');
+    };
+}
+
+async function erstelleReaPdf(e) {
+    if (!window.jspdf) await ladeSkript('https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js');
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+    const pdfText = (t) => String(t).replace(/→/g, '->').replace(/[^\n\x20-\x7E\xA0-\xFF€‚„…†‡‰‹›‘’“”•–—™]/g, '?');
+    const L0 = 18, B = 174;
+    let y = 0;
+    const kopf = (titel, unter, seite) => {
+        doc.setFillColor(183, 28, 28); doc.rect(0, 0, 210, 22, 'F');
+        doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
+        doc.text('FEUERWEHR REKEN', L0, 8);
+        doc.setFontSize(15); doc.text(pdfText(titel), L0, 16);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text(`Seite ${seite} / 2`, 210 - L0, 8, { align: 'right' });
+        doc.setTextColor(90, 90, 90); doc.setFontSize(10); doc.text(pdfText(unter), L0, 30);
+        doc.setTextColor(0, 0, 0);
+        y = 40;
+    };
+    const kaestchen = (opt, gewaehlt) => opt.map((o) => `${(Array.isArray(gewaehlt) ? gewaehlt.includes(o) : gewaehlt === o) ? '[X]' : '[  ]'} ${o}`).join('     ');
+    const feld = (f) => {
+        let w = feldWert(e, f);
+        if (f.t === 'wahl' || f.t === 'mehr') w = kaestchen(f.opt, w);
+        w = String(Array.isArray(w) ? w.join(', ') : (w || ''));
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(60, 60, 60);
+        doc.text(pdfText(f.l), L0, y); y += 5;
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(11); doc.setTextColor(0, 0, 0);
+        const zeilen = doc.splitTextToSize(pdfText(w || ' '), B - 4);
+        const h = Math.max(f.t === 'area' ? 16 : 8, zeilen.length * 5 + 3);
+        if (y + h > 278) { doc.addPage(); y = 20; doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(60, 60, 60); doc.text(pdfText(`${f.l} (Fortsetzung)`), L0, y); y += 5; doc.setFont('helvetica', 'normal'); doc.setFontSize(11); doc.setTextColor(0, 0, 0); }
+        doc.setDrawColor(190, 190, 190); doc.rect(L0, y - 1, B, h);
+        doc.text(zeilen, L0 + 2, y + 4);
+        y += h + 5;
+    };
+    kopf('Reanimation | Informationsaufnahme', REA[0].unter, 1);
+    REA[0].felder.forEach(feld);
+    doc.setFillColor(253, 236, 234); doc.rect(L0, y, B, 10, 'F');
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(142, 0, 0);
+    doc.text(pdfText('Während der Reanimation: Maßnahmen haben Vorrang vor der Informationsaufnahme.'), L0 + 3, y + 6.5);
+    doc.addPage();
+    kopf('Reanimation | Zeitangaben & Übergabe', REA[1].unter, 2);
+    REA[1].felder.forEach(feld);
+    doc.setFillColor(232, 241, 251); doc.rect(L0, y, B, 13, 'F');
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(13, 60, 110);
+    doc.text(doc.splitTextToSize(pdfText('Hinweis: Eine Patientenverfügung unverzüglich zur ärztlichen Prüfung vorlegen. Ihr Vorliegen allein bedeutet keinen automatischen Verzicht auf Reanimation.'), B - 6), L0 + 3, y + 5);
+    const geraet = (await DB.einst('geraetename')) || '';
+    for (let i = 1; i <= doc.getNumberOfPages(); i++) {
+        doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120, 120, 120);
+        doc.text(pdfText(`Einsatz ${datum(e.angelegt)} ${uhr(e.angelegt)} Uhr · erstellt ${datum(Date.now())} ${uhr(Date.now())}${geraet ? ` auf ${geraet}` : ''} · vertraulich (Gesundheitsdaten)`), L0, 290);
+    }
+    return { blob: doc.output('blob'), name: `Reanimationsprotokoll ${datum(e.angelegt)} ${uhr(e.angelegt).replace(':', '-')}.pdf` };
 }
 
 // ---------- Arbeitsblatt zum Zeichnen (Vorlage + Apple Pencil) ----------
@@ -1040,7 +1159,7 @@ function fuehreZusammen(ziel, q, von) {
             continue;
         }
         let label = k;
-        for (const sct of BLATT) for (const f of sct.felder) if (f.k === k) label = f.l;
+        for (const sct of [...BLATT, ...REA]) for (const f of sct.felder) if (f.k === k) label = f.l;
         const notiz = `[${von}] abweichend im Arbeitsblatt – ${label}: ${w}`;
         if ((z.vorgang || []).some((v) => v.text === notiz)) continue; // schon einmal übernommen
         z.vorgang = [...(z.vorgang || []), { id: neueId(), typ: 'notiz', zeit: uhr(jetzt), text: notiz }];
@@ -1423,7 +1542,9 @@ async function erstellePdf(e) {
     zeile('Löschwasser', teile(a.lw, /^Löschwasserversorgung:\s*/).join('\n')); zeile('Ansprechpartner Löschwasser', a.lwap);
     zeile('Anfahrt', teile(a.anf, /^Anfahrtsweg:\s*/).join('\n')); zeile('Bereitstellungsraum', teile(a.br, /^Bereitstellungsraum:\s*/).join('\n'));
     zeile('Hinweise', teile(a.hw, /^Hinweis:\s*/).join('\n')); zeile('Gefahrgut', teile(a.gg, /^Gefahrstoff:\s*/).join('\n'));
-    zeile('Rückmeldungen', a.rm); zeile('Koordinaten', a.lat && a.lon ? `${a.lat}, ${a.lon}  (UTM ${utmText(a.lat, a.lon)})` : '');
+    zeile('Rückmeldungen', a.rm);
+    if (reaAusgefuellt(e)) zeile('Reanimation', 'Protokoll mit Patientendaten wurde separat erstellt (Reiter Reanimation).');
+    zeile('Koordinaten', a.lat && a.lon ? `${a.lat}, ${a.lon}  (UTM ${utmText(a.lat, a.lon)})` : '');
 
     const bild = await kartenBild(e);
     if (bild) {
