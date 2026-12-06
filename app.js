@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.6.1';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -663,12 +663,12 @@ function feldHtml(e, f) {
             return `<label class="feld${ganz}"><span>${esc(f.l)}</span><textarea id="${id}" data-k="${f.k}">${esc(w)}</textarea></label>`;
         case 'zahl': {
             const h = f.hinweis ? f.hinweis(parseFloat(String(w).replace(',', '.'))) : '';
-            return `<label class="feld${ganz}"><span>${esc(f.l)}</span><input id="${id}" data-k="${f.k}" inputmode="decimal" value="${esc(w)}"><small data-hinweis="${f.k}">${esc(h)}</small></label>`;
+            return `<label class="feld${ganz}"><span>${esc(f.l)}</span><input id="${id}" data-k="${f.k}" inputmode="decimal" value="${esc(w)}"${f.ph ? ` placeholder="${esc(f.ph)}"` : ''}><small data-hinweis="${f.k}">${esc(h)}</small></label>`;
         }
         case 'zeit':
             return `<label class="feld${ganz}"><span>${esc(f.l)}</span><div class="mit-knopf"><input id="${id}" data-k="${f.k}" value="${esc(w)}"><button type="button" class="knopf zweit klein" data-jetzt="${f.k}">Jetzt</button></div></label>`;
         case 'wahl':
-            return `<div class="feld ganz"><span>${esc(f.l)}</span><div class="chips">${f.opt.map((o) => `<button type="button" class="chip${w === o ? ' an' : ''}" data-wahl="${f.k}" data-wert="${esc(o)}">${esc(o)}</button>`).join('')}</div></div>`;
+            return `<div class="feld${ganz}"><span>${esc(f.l)}</span><div class="chips">${f.opt.map((o) => `<button type="button" class="chip${w === o ? ' an' : ''}" data-wahl="${f.k}" data-wert="${esc(o)}">${esc(o)}</button>`).join('')}</div></div>`;
         case 'mehr': {
             const liste = Array.isArray(w) ? w : [];
             return `<div class="feld ganz"><span>${esc(f.l)}</span><div class="chips">${f.opt.map((o) => `<button type="button" class="chip${liste.includes(o) ? ' an' : ''}" data-mehr="${f.k}" data-wert="${esc(o)}">${esc(o)}</button>`).join('')}</div></div>`;
