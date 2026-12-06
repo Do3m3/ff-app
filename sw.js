@@ -1,7 +1,7 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-06-6';
+const VERSION = 'ffr-2026-12-06-7';
 const APP = [
     './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './manifest.webmanifest',
     './icon-192.png', './icon-512.png', './apple-touch-icon.png',
@@ -77,23 +77,43 @@ self.addEventListener('fetch', (event) => {
 
 // ---------- Push: Einsatzdaten vom ioBroker-Adapter ----------
 self.addEventListener('push', (event) => {
-    event.waitUntil((async () => {
-        let n = null;
+    let puffer = null;
+    try { puffer = event.data ? event.data.arrayBuffer() : null; } catch (e) { puffer = null; }
+    event.waitUntil(verarbeitePush(puffer));
+});
+
+/** Eine Push-Nachricht verarbeiten: Einsatz speichern, Mitteilung zeigen, Empfang protokollieren */
+async function verarbeitePush(puffer) {
+    {
+        let n = null, fehler = '';
+        const laenge = puffer ? puffer.byteLength : 0;
         try {
-            if (event.data) n = await entpackeNachricht(await event.data.arrayBuffer());
+            if (puffer) n = await entpackeNachricht(puffer);
         } catch (e) {
             n = null;
+            fehler = `nicht lesbar: ${e && e.message}`;
         }
         // iOS verlangt zu JEDER Push-Nachricht eine sichtbare Mitteilung
         if (!n) {
-            await self.registration.showNotification('FF Reken', { body: 'Nachricht empfangen, konnte aber nicht gelesen werden.' });
+            await self.registration.showNotification('FF Reken', { body: 'Nachricht empfangen, konnte aber nicht gelesen werden.', tag: `x-${Date.now()}` });
+            await merkePush({ zeit: Date.now(), bytes: laenge, fehler: fehler || 'leer' });
             return;
         }
-        const r = await uebernimmEinsatz(n);
+        // Einsatz speichern; hängt oder scheitert das, kommt die Mitteilung trotzdem
+        let r = null;
+        try {
+            r = await Promise.race([uebernimmEinsatz(n), new Promise((_, nein) => setTimeout(() => nein(new Error('Speichern dauerte zu lange')), 4000))]);
+        } catch (e) {
+            fehler = `Speichern: ${e && e.message}`;
+            // Ersatz: als eigener Einsatz ablegen, damit nichts verloren geht
+            try { r = await uebernimmEinsatz({ ...n, id: `${n.id || 'x'}-${Date.now()}` }); } catch (e2) { fehler += ` / Ersatz: ${e2 && e2.message}`; }
+        }
+        if (!r) r = { id: String(n.id || ''), erhoeht: false };
         const titel = `${n.t === 1 ? 'TEST: ' : ''}${r.erhoeht ? 'Erhöhung: ' : ''}${n.sw || 'Einsatz'}`;
         const text = [n.so || n.obj || '', n.adr || '', n.aao ? `AAO: ${n.aao}` : ''].filter((x) => x).join('\n');
         // Eigene Kennung je Nachricht: Mit gleicher Kennung ersetzt iOS eine vorhandene Mitteilung stumm (kein Banner, kein Ton)
         await self.registration.showNotification(titel, { body: text, tag: `${r.id}-${Date.now()}`, data: { id: r.id } });
+        await merkePush({ zeit: Date.now(), bytes: laenge, id: String(n.id || ''), sw: n.sw || '', test: n.t === 1, neu: !!r.neu, erhoeht: !!r.erhoeht, fehler });
         try { new BroadcastChannel('ffr').postMessage({ typ: 'einsatz', id: r.id }); } catch (e) { /* App nicht offen */ }
         // Wetter an der Einsatzstelle (nur wenn eingeschaltet; Fehler stören den Alarm nicht)
         try {
@@ -104,8 +124,16 @@ self.addEventListener('push', (event) => {
                 try { new BroadcastChannel('ffr').postMessage({ typ: 'wetter', id: r.id }); } catch (e) { /* egal */ }
             }
         } catch (e) { /* kein Netz o. Ä. – Abruf später über die Übersicht */ }
-    })());
-});
+    }
+}
+
+/** Empfangsprotokoll (letzte 20 Nachrichten) zur Fehlersuche, sichtbar unter Einrichtung */
+async function merkePush(eintrag) {
+    try {
+        const alt = (await DB.einst('pushProtokoll')) || [];
+        await DB.setzeEinst('pushProtokoll', [eintrag, ...alt].slice(0, 20));
+    } catch (e) { /* egal */ }
+}
 
 self.addEventListener('notificationclick', (event) => {
     event.notification.close();

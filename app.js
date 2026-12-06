@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.7.2';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -2244,6 +2244,7 @@ async function zeigeEinrichtung() {
     const wach = (await DB.einst('wachBleiben')) !== false;
     const design = (await DB.einst('design')) || 'auto';
     const wetterAuto = !!(await DB.einst('wetterAuto'));
+    const empfang = (await DB.einst('pushProtokoll')) || [];
     const vorlage = (await DB.einst('vorlage')) || [];
     const tresor = vorlage.length ? false : await tresorVorhanden();
     const abo = await aboHolen().catch(() => null);
@@ -2277,6 +2278,14 @@ async function zeigeEinrichtung() {
                 <textarea class="code" readonly id="e-code" rows="5">${esc(code)}</textarea>
                 <div class="reihe mt"><button class="knopf zweit" id="e-kopieren">Kopieren</button><button class="knopf zweit" id="e-teilen">Teilen (AirDrop, Notiz …)</button></div>`
         : '<p class="klein-text">Erscheint nach der Registrierung.</p>'}
+        </section>
+        <section class="karte-box">
+            <h2>Empfangene Nachrichten</h2>
+            <p class="klein-text">Die letzten Push-Nachrichten, die auf diesem Gerät angekommen sind (zur Fehlersuche). Fehlt hier ein Alarm, den der Adapter gesendet hat, ist er nicht bis zum Gerät gekommen.</p>
+            ${empfang.length ? `<table class="tab"><thead><tr><th>Zeit</th><th>Einsatz</th><th>Ergebnis</th></tr></thead><tbody>${empfang.map((x) => `<tr>
+                <td>${datum(x.zeit)} ${uhr(x.zeit)}</td>
+                <td>${esc(x.test ? 'TEST: ' : '')}${esc(x.sw || '–')}${x.id ? ` <small>(${esc(x.id)})</small>` : ''}</td>
+                <td>${x.fehler ? `<span style="color:var(--rot)">${esc(x.fehler)}</span>` : (x.erhoeht ? 'Erhöhung übernommen' : x.neu ? 'neu angelegt' : 'vorhandener Einsatz aktualisiert')} <small>${x.bytes ? `${x.bytes} Byte` : ''}</small></td></tr>`).join('')}</tbody></table>` : '<p class="klein-text">Noch keine Nachricht empfangen (seit Version 1.7.2).</p>'}
         </section>
         <section class="karte-box">
             <h2>Einstellungen</h2>

@@ -80,6 +80,7 @@ async function uebernimmEinsatz(n) {
     }
     let erhoeht = false;
     await DB.aendere(id, (e) => {
+        if (!Array.isArray(e.verlauf)) e.verlauf = [];
         const altSw = e.alarm && e.alarm.sw;
         if (altSw !== n.sw) {
             erhoeht = true;
