@@ -1,7 +1,7 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-06-5';
+const VERSION = 'ffr-2026-12-06-6';
 const APP = [
     './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './manifest.webmanifest',
     './icon-192.png', './icon-512.png', './apple-touch-icon.png',
@@ -92,7 +92,8 @@ self.addEventListener('push', (event) => {
         const r = await uebernimmEinsatz(n);
         const titel = `${n.t === 1 ? 'TEST: ' : ''}${r.erhoeht ? 'Erhöhung: ' : ''}${n.sw || 'Einsatz'}`;
         const text = [n.so || n.obj || '', n.adr || '', n.aao ? `AAO: ${n.aao}` : ''].filter((x) => x).join('\n');
-        await self.registration.showNotification(titel, { body: text, tag: r.id, data: { id: r.id } });
+        // Eigene Kennung je Nachricht: Mit gleicher Kennung ersetzt iOS eine vorhandene Mitteilung stumm (kein Banner, kein Ton)
+        await self.registration.showNotification(titel, { body: text, tag: `${r.id}-${Date.now()}`, data: { id: r.id } });
         try { new BroadcastChannel('ffr').postMessage({ typ: 'einsatz', id: r.id }); } catch (e) { /* App nicht offen */ }
         // Wetter an der Einsatzstelle (nur wenn eingeschaltet; Fehler stören den Alarm nicht)
         try {
