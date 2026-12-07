@@ -4,6 +4,8 @@
  * Der Adapter legt dort zusätzlich die Stärkemeldung (Rückmeldungen aus GroupAlarm) ab.
  * Verschlüsselung: AES-256-GCM, Schlüssel per PBKDF2 aus dem gemeinsamen Einsatz-Passwort.
  * Zusammenführen: je Eintrag gewinnt die jüngere Änderung, Gelöschtes bleibt gelöscht.
+ * Ausnahme: Einträge des Führungs-iPads (ELW) haben Vorrang und können von anderen iPads nicht gelöscht werden.
+ * Patientendaten aus dem Reiter Reanimation werden nicht übertragen.
  */
 'use strict';
 
@@ -15,6 +17,8 @@ const LIVE_TAKT = 4000;
 const LIVE_STUNDEN = 12;
 const LIVE_MAX = 4 * 1024 * 1024;
 const LIVE_FOTOS_JE_RUNDE = 3; // je Runde höchstens so viele Fotos hoch- bzw. herunterladen (Mobilfunk)
+// Patientendaten (Reanimation: Name, Geburtsdatum, Vorerkrankungen …) bleiben auf dem iPad, auf dem sie erfasst wurden
+const liveNurLokal = (k) => /^rea_/.test(k);
 
 const live = {
     an: false, cfg: null, geraet: '', schluessel: null, timer: null, laeuft: false, nochmal: false, anstoss: null,
@@ -174,11 +178,16 @@ function liveListen(...es) {
         { p: 'm:', b: 'karte', hole: (e) => e.karte && e.karte.elemente, setze: (e, l) => { e.karte = { ...(e.karte || {}), elemente: l }; }, id: liveId },
         {
             p: 't:', b: 'as', hole: (e) => e.atemschutz && e.atemschutz.trupps, setze: (e, l) => { e.atemschutz = { ...normAs(e.atemschutz), trupps: l }; }, id: liveId,
-            // Meldungen eines Trupps nie verlieren, egal welcher Stand gewinnt
+            // Meldungen und Zeitpunkte (angeschlossen, Ziel, Rückzug, Ende …) eines Trupps nie verlieren,
+            // egal welcher Stand gewinnt – auch wenn das ELW Vorrang hat und ein Fahrzeug-iPad überwacht
             mische: (w, anderer) => {
                 const m = new Map();
                 for (const x of [...(w.meldungen || []), ...(anderer.meldungen || [])]) m.set(`${x.zeit}|${x.tf}|${x.tm}|${x.tm2 || ''}`, x);
-                return { ...w, meldungen: [...m.values()].sort((a, b) => (a.zeit || 0) - (b.zeit || 0)) };
+                const y = { ...w, meldungen: [...m.values()].sort((a, b) => (a.zeit || 0) - (b.zeit || 0)) };
+                for (const k of ['start', 'ziel', 'rueckzug', 'dekon', 'ende', 'zielTf', 'zielTm', 'zielTm2']) {
+                    if ((y[k] === undefined || y[k] === null || y[k] === '') && anderer[k] !== undefined && anderer[k] !== null && anderer[k] !== '') y[k] = anderer[k];
+                }
+                return y;
             },
         },
     ];
@@ -197,7 +206,7 @@ function liveFelder(...es) {
         { k: 'kb', b: 'ablauf', hole: (e) => (e.kraefteBearbeitet ? true : undefined), setze: (e, v) => { e.kraefteBearbeitet = !!v; } },
     ];
     const keys = new Set();
-    for (const e of es) for (const k of Object.keys((e && e.blatt) || {})) keys.add(k);
+    for (const e of es) for (const k of Object.keys((e && e.blatt) || {})) if (!liveNurLokal(k)) keys.add(k);
     for (const k of keys) {
         felder.push({ k: `b:${k}`, b: 'blatt', hole: (e) => (e.blatt || {})[k], setze: (e, v) => { e.blatt = { ...(e.blatt || {}) }; if (v === undefined) delete e.blatt[k]; else e.blatt[k] = v; } });
     }
@@ -338,6 +347,7 @@ function liveBereinige(x) {
         ? Object.fromEntries(Object.entries(x.wetter).filter(([k, v]) => /^[a-z]{1,20}$/i.test(k) && Number.isFinite(v))) : undefined;
     if (e.wetter && !Number.isFinite(e.wetter.windAus)) e.wetter = undefined;
     delete e.blattOffen;
+    for (const k of Object.keys(e.blatt || {})) if (liveNurLokal(k)) delete e.blatt[k];
     return e;
 }
 
@@ -347,10 +357,12 @@ function liveStaerkeSauber(s) {
     return { ja: n(s.ja), nein: n(s.nein), offen: n(s.offen), ts: Number(s.ts) || 0, test: s.test === true };
 }
 
-/** Was ins eigene Paket kommt (Fotos nicht, die bleiben auf dem iPad bzw. gehen per AirDrop) */
+/** Was in die eigene Datei kommt: ohne Patientendaten der Reanimation (Fotos gehen als eigene Dateien) */
 function liveTeil(e) {
     const x = liveKlon(e);
     delete x.blattOffen;
+    if (x.blatt) for (const k of Object.keys(x.blatt)) if (liveNurLokal(k)) delete x.blatt[k];
+    for (const t of ['lz', 'lg', 'ez', 'eg']) if (x[t]) for (const k of Object.keys(x[t])) if (k.startsWith('b:') && liveNurLokal(k.slice(2))) delete x[t][k];
     return x;
 }
 
@@ -400,7 +412,7 @@ async function liveStarte() {
     const neu = JSON.stringify(cfg) !== JSON.stringify(live.cfg);
     live.cfg = cfg;
     live.an = bereit;
-    if (neu) { live.kennungOk = false; live.cache.clear(); live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
+    if (neu) { live.fotoListeAufgeraeumt = false; live.kennungOk = false; live.cache.clear(); live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
     clearTimeout(live.timer);
     live.timer = null;
     if (bereit) liveTakt(300);
@@ -442,6 +454,19 @@ async function liveRunde() {
                 if (e.abgeschlossen && !(ab && ab.an && ab.ts >= grenze)) return false;
                 return Math.max(e.geaendert || 0, e.letzterAlarm || 0, e.angelegt || 0, (ab && ab.ts) || 0) >= grenze;
             });
+            // Zwischenspeicher nur für Einsätze behalten, die noch abgeglichen werden (Speicher bei Dauerbetrieb)
+            const ids = new Set(liste.map((e) => e.id));
+            const ordner = await Promise.all(liste.map((e) => liveOrdner(e.id)));
+            const imOrdner = (k) => ordner.some((o) => k.startsWith(o));
+            for (const m of [live.basis, live.hochgeladen, live.quellen]) for (const k of [...m.keys()]) if (!ids.has(k)) m.delete(k);
+            for (const m of [live.cache, live.gesehen]) for (const k of [...m.keys()]) if (!imOrdner(k)) m.delete(k);
+            if (!live.fotoListeAufgeraeumt) {
+                live.fotoListeAufgeraeumt = true;
+                const alleOrdner = await Promise.all((await DB.alle()).map((e) => liveOrdner(e.id)));
+                const hoch = (await DB.einst('liveFotoHoch')) || {};
+                const rest = Object.fromEntries(Object.entries(hoch).filter(([k]) => alleOrdner.some((o) => k.startsWith(o))));
+                if (Object.keys(rest).length !== Object.keys(hoch).length) await DB.setzeEinst('liveFotoHoch', rest);
+            }
             let warnung = '';
             for (const e of liste) {
                 const w = await liveEinsatz(cfg, e.id);

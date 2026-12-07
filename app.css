@@ -555,3 +555,4 @@ table.tab input { min-height: 40px; }
 @keyframes reiter-blinkt { 0%, 100% { background: transparent; } 50% { background: rgba(198, 40, 40, .22); } }
 .reiter a.blinkt { animation: reiter-blinkt 1.2s ease-in-out infinite; color: var(--rot); border-radius: 8px 8px 0 0; }
 .kamera-platz { height: 84px; }
+.gg-app { padding: 4px 16px 0; }

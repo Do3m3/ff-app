@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.18.0';
+const APP_VERSION = '1.19.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -1169,9 +1169,13 @@ function blattTab(e, el) {
     el.innerHTML = `<p class="klein-text" style="margin-top:0">Nach dem Taktischen Arbeitsblatt Führungsstufe A + B (IdF NRW). Felder aus dem Alarm sind vorausgefüllt. Alles wird sofort auf dem iPad gespeichert.</p>
         ${BLATT.map((s) => `<details class="abschnitt karte-box" data-abschnitt="${s.id}" ${offen.includes(s.id) ? 'open' : ''}>
             <summary>${esc(s.titel)} <span class="zahl" data-zahl="${s.id}">${ausgefuellt(e, s) || ''}</span></summary>
+            ${s.id === 'gefahrgut' ? `<div class="reihe gg-app"><button type="button" class="knopf" data-gg-app>Gefahrgut-App öffnen</button>
+                <span class="klein-text">UN-Nummer und Stoffname werden dabei in die Zwischenablage kopiert.</span></div>` : ''}
             <div class="formular">${s.felder.map((f) => feldHtml(e, f)).join('')}</div>
         </details>`).join('')}`;
     $$('.zahl', el).forEach((z) => { if (!z.textContent) z.hidden = true; });
+    const gg = $('[data-gg-app]', el);
+    if (gg) gg.onclick = () => oeffneGefahrgut(aktuell);
     zeichenblatt(el).catch((err) => console.error(err));
     formularVerhalten(el, BLATT, true);
 }
@@ -1443,13 +1447,14 @@ function oeffneHydranten(lat, lon) {
     kurzbefehlHilfe('Field Maps', 'e-fm-kurz', null);
 }
 /** Anleitung, wenn für eine App noch kein Kurzbefehl eingetragen ist */
-function kurzbefehlHilfe(app, feld, store) {
+function kurzbefehlHilfe(app, feld, store, appText) {
+    const welche = appText || app;
     const d = document.createElement('div');
     d.className = 'dlg-hg';
     d.innerHTML = `<div class="dlg" role="dialog" aria-label="${esc(app)}">
         <div class="dlg-kopf"><h2>${esc(app)} öffnen</h2><button class="knopf zweit klein" data-d="ab">Schließen</button></div>
-        <p>${esc(app)} lässt sich aus der Einsatz-App nur über einen Kurzbefehl starten. Einmal je iPad einrichten:</p>
-        <ol><li>App „Kurzbefehle“ öffnen, oben rechts „+“.</li><li>Nur die Aktion „App öffnen“ hinzufügen und ${esc(app)} wählen.</li>
+        <p>${esc(welche.charAt(0).toUpperCase() + welche.slice(1))} lässt sich aus der Einsatz-App nur über einen Kurzbefehl starten. Einmal je iPad einrichten:</p>
+        <ol><li>App „Kurzbefehle“ öffnen, oben rechts „+“.</li><li>Nur die Aktion „App öffnen“ hinzufügen und ${esc(welche)} wählen.</li>
             <li>Den Kurzbefehl „${esc(app)}“ nennen.</li><li>Hier unter Einrichtung bei „Name des Kurzbefehls für ${esc(app)}“ denselben Namen eintragen.</li></ol>
         <div class="reihe mt"><button class="knopf" data-d="einr">Zur Einrichtung</button>${store ? '<button class="knopf zweit" data-d="store">Im App Store anzeigen</button>' : ''}</div></div>`;
     document.body.appendChild(d);
@@ -1459,6 +1464,15 @@ function kurzbefehlHilfe(app, feld, store) {
         if (b && b.dataset.d === 'einr') { d.remove(); location.hash = '#/einrichtung'; setTimeout(() => { const f = document.getElementById(feld); if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); } }, 400); }
         if (b && b.dataset.d === 'store' && store) { d.remove(); oeffneExtern(store); }
     });
+}
+/** Gefahrgut-App (z. B. ERI-Cards, Gefahrstoffdatenbank) über einen Kurzbefehl; UN-Nummer und Stoff in die Zwischenablage */
+function oeffneGefahrgut(e) {
+    const g = (k) => { for (const s of BLATT) for (const f of s.felder) if (f.k === k) return String(feldWert(e, f) || '').trim(); return ''; };
+    const un = g('g_un'), stoff = g('g_stoff');
+    const text = [un && `UN ${un}`, stoff].filter((x) => x).join(' – ');
+    if (text && navigator.clipboard) navigator.clipboard.writeText(text).then(() => { if (appStart.ggKurz) toast(`${text} kopiert`); }, () => {});
+    if (appStart.ggKurz) return starteApp(kurzbefehlUrl(appStart.ggKurz));
+    kurzbefehlHilfe('Gefahrgut', 'e-gg-kurz', null, 'die Gefahrgut-App');
 }
 function oeffneEuroRescue() {
     if (appStart.erKurz) return starteApp(kurzbefehlUrl(appStart.erKurz));
@@ -2697,6 +2711,8 @@ function fuehreZusammen(ziel, q, von) {
         const alt = z.blatt[k];
         if (leer(alt)) { z.blatt[k] = w; zahl.felder++; continue; }
         if (JSON.stringify(alt) === JSON.stringify(w)) continue;
+        // Patientendaten (Reanimation) nie als Notiz in den Einsatzablauf und damit in den Einsatzbericht
+        if (/^rea_/.test(k)) continue;
         if (Array.isArray(alt) && Array.isArray(w)) {
             const s = new Set(alt.map((x) => JSON.stringify(x)));
             const neu = w.filter((x) => !s.has(JSON.stringify(x)));
@@ -2747,7 +2763,18 @@ function bereinigeEinsatz(x) {
     e.blatt = x.blatt && typeof x.blatt === 'object' && !Array.isArray(x.blatt) ? x.blatt : {};
     if (x.atemschutz) {
         const a = normAs(x.atemschutz);
-        a.trupps = a.trupps.filter((t) => t && typeof t === 'object').map((t) => ({ ...t, id: str(t.id, 100) || neueId(), name: str(t.name, 40) || 'Trupp', meldungen: liste(t.meldungen) }));
+        a.minuten = Math.min(120, Math.max(5, zahl(a.minuten) || 30));
+        a.ueberwacher = str(a.ueberwacher, 80);
+        const txt = (v, max = 80) => (v === undefined || v === null ? v : str(v, max));
+        a.trupps = a.trupps.filter((t) => t && typeof t === 'object').map((t) => {
+            const y = { ...t, id: str(t.id, 100) || neueId(), name: str(t.name, 40) || 'Trupp', meldungen: liste(t.meldungen) };
+            if (!AS_GERAETE[y.geraet]) y.geraet = 'PA';
+            for (const k of ['start', 'ziel', 'rueckzug', 'dekon', 'ende']) if (y[k] !== undefined && y[k] !== null && !Number.isFinite(y[k])) y[k] = zahl(y[k]) || null;
+            y.meldungen = y.meldungen.map((m) => ({ ...m, zeit: zahl(m.zeit), text: txt(m.text), tf: txt(m.tf, 20), tm: txt(m.tm, 20), tm2: txt(m.tm2, 20) }));
+            if (y.minuten !== undefined && !(zahl(y.minuten) > 0)) delete y.minuten;
+            for (const k of ['tf', 'tm', 'tm2', 'fz', 'ruf', 'auftrag', 'taetigkeit', 'tf0', 'tm0', 'tm20', 'zielTf', 'zielTm', 'zielTm2', 'ort', 'frei']) y[k] = txt(y[k], k === 'auftrag' ? 200 : 80);
+            return y;
+        });
         e.atemschutz = a;
     }
     return e;
@@ -3482,6 +3509,8 @@ async function zeigeEinrichtung() {
                     <small>Kurzbefehl mit nur der Aktion „App öffnen“ → Field Maps. Beim Öffnen werden die Koordinaten der Einsatzstelle in die Zwischenablage kopiert (in Field Maps in die Suche einfügen). Leer = beim Antippen erscheint eine Anleitung.</small></label>
                 <label class="feld"><span>Name des Kurzbefehls für Euro Rescue</span><input id="e-er-kurz" value="${esc(appStart.erKurz || '')}" placeholder="z. B. Euro Rescue" autocomplete="off">
                     <small>Kurzbefehl mit der Aktion „App öffnen“ → Euro Rescue. Leer = beim Antippen erscheint eine Anleitung.</small></label>
+                <label class="feld"><span>Name des Kurzbefehls für Gefahrgut</span><input id="e-gg-kurz" value="${esc(appStart.ggKurz || '')}" placeholder="z. B. Gefahrgut" autocomplete="off">
+                    <small>Kurzbefehl mit der Aktion „App öffnen“ → eure Gefahrgut-App. Wird im Arbeitsblatt unter Gefahrgut geöffnet; UN-Nummer und Stoffname kommen in die Zwischenablage. Leer = beim Antippen erscheint eine Anleitung.</small></label>
                 <label class="feld"><span>Leitstelle (Rufname, Vorgabe im Reiter Funk)</span><input id="e-leitstelle" value="${esc(funkLeitstelle)}" placeholder="z. B. Leitstelle Borken"></label>
                 <label class="feld ganz"><span>Standard-Rufgruppen (je Zeile: Zweck; Rufgruppe; TMO oder DMO)</span><textarea id="e-funk" placeholder="Einsatz; …; TMO&#10;Atemschutz; …; DMO">${esc(funkVorlage)}</textarea>
                     <small>Im Reiter Funk mit einem Knopf übernehmen.</small></label>
@@ -3632,11 +3661,12 @@ async function zeigeEinrichtung() {
         };
     });
     const appStartSichern = async () => {
-        appStart = { ...appStart, fmKurz: $('#e-fm-kurz').value.trim(), erKurz: $('#e-er-kurz').value.trim() };
+        appStart = { ...appStart, fmKurz: $('#e-fm-kurz').value.trim(), erKurz: $('#e-er-kurz').value.trim(), ggKurz: $('#e-gg-kurz').value.trim() };
         await DB.setzeEinst('appStart', appStart);
     };
     $('#e-fm-kurz').onchange = appStartSichern;
     $('#e-er-kurz').onchange = appStartSichern;
+    $('#e-gg-kurz').onchange = appStartSichern;
     $('#e-agt').oninput = (ev) => DB.setzeEinst('agtListe', ev.target.value);
     $('#e-leitstelle').oninput = (ev) => DB.setzeEinst('funkLeitstelle', ev.target.value.trim());
     $('#e-funk').oninput = (ev) => DB.setzeEinst('funkVorlage', ev.target.value);
