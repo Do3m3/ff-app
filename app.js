@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.16.0';
+const APP_VERSION = '1.17.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -159,7 +159,9 @@ async function route() {
 
 function kopf(e, tab) {
     const a = e.alarm || {};
-    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['rea', 'Reanimation'], ['as', 'Atemschutz'], ['funk', 'Funk'], ['vu', 'VU'], ['prot', 'Protokoll'], ['fotos', 'Fotos'], ['mehr', 'Export']];
+    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['rea', 'Reanimation'], ['vu', 'VU'], ['prot', 'Protokoll'], ['fotos', 'Fotos'], ['as', 'Atemschutz'], ['funk', 'Funk'], ['mehr', 'Export']];
+    if (tab === 'fotos') fotoNeuWeg(e.id);
+    const fotoNeu = tab !== 'fotos' && fotoNeuDa(e.id);
     return `<div class="kopf">
         <div class="zeile">
             <a class="knopf zweit klein zurueck" href="#/">${LISTE_KNOPF}</a>
@@ -168,7 +170,7 @@ function kopf(e, tab) {
                 <div class="unter">${datum(e.angelegt)} · ${uhr(e.angelegt)} Uhr${a.enr ? ` · ENR ${esc(a.enr)}` : ''}${e.abgeschlossen ? ' · abgeschlossen' : ''}</div>
             </div>
         </div>
-        <nav class="reiter">${reiter.map(([k, l]) => `<a href="#/e/${encodeURIComponent(e.id)}/${k}" class="${k === tab ? 'aktiv' : ''}${(k === 'rea' && /reanimation|rea\b/i.test(a.sw || '')) || (k === 'vu' && /\bvu\b|verkehrsunfall|eingekl/i.test(a.sw || '')) || (k === 'as' && truppsAktiv(e)) ? ' hervor' : ''}">${l}</a>`).join('')}</nav>
+        <nav class="reiter">${reiter.map(([k, l]) => `<a href="#/e/${encodeURIComponent(e.id)}/${k}" class="${k === tab ? 'aktiv' : ''}${(k === 'rea' && /reanimation|rea\b/i.test(a.sw || '')) || (k === 'vu' && /\bvu\b|verkehrsunfall|eingekl/i.test(a.sw || '')) || (k === 'as' && truppsAktiv(e)) ? ' hervor' : ''}${k === 'fotos' && fotoNeu ? ' blinkt' : ''}">${l}</a>`).join('')}</nav>
     </div>`;
 }
 
@@ -232,7 +234,12 @@ function uebersicht(e, el) {
             ${box('Alarmierte Einheiten', a.einh ? `<div class="wert">${esc(a.einh)}</div>` : '')}
             <section class="karte-box" id="wetter-box">${wetterHtml(e)}</section>
             ${live.an ? `<div class="voll" id="live-box">${liveAmpelHtml()}</div>` : ''}
-        </div>`;
+        </div>
+        <div class="kamera-platz"></div>
+        <label class="kamera-knopf" aria-label="Foto aufnehmen" title="Foto aufnehmen">
+            <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path fill="currentColor" d="M9 3 7.2 5H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.2L15 3H9zm3 5a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg>
+            <input type="file" id="u-kamera" accept="image/*" capture="environment" hidden></label>`;
+    $('#u-kamera').onchange = (ev) => { const d = [...ev.target.files]; ev.target.value = ''; fotosAufnehmen(d); };
     wetterVerhalten(e);
     const hy = $('[data-hydranten]', el);
     if (hy) hy.onclick = () => oeffneHydranten(lat, lon);
@@ -2801,6 +2808,41 @@ async function verkleinereFoto(datei) {
 let fotoUrls = [];
 function gibFotoUrlsFrei() { fotoUrls.forEach((u) => URL.revokeObjectURL(u)); fotoUrls = []; }
 
+/** Fotos speichern (Reiter Fotos und Kamera-Knopf der Übersicht) */
+async function fotosAufnehmen(dateien) {
+    let n = 0;
+    for (const d of dateien) {
+        try {
+            const { blob, w, h } = await verkleinereFoto(d);
+            const zeit = d.lastModified && Math.abs(Date.now() - d.lastModified) < 7 * 864e5 ? d.lastModified : Date.now();
+            await DB.speichereFoto({ id: neueId(), einsatz: aktuell.id, zeit, bild: blob, w, h, notiz: '' });
+            n++;
+            await aendere((x) => x, true);
+        } catch (err) { toast(err.message); }
+    }
+    if (n) {
+        await aendere((d) => { d.verlauf.push({ zeit: Date.now(), text: `${n} Foto(s) hinzugefügt` }); return d; }, true);
+        toast(`${n} Foto(s) gespeichert`);
+    }
+    return n;
+}
+
+// Neue Fotos von anderen iPads: Reiter „Fotos“ blinkt, bis er geöffnet wird (Merker nur auf diesem iPad)
+const FOTO_NEU_KEY = 'ffrFotoNeu';
+function fotoNeuLesen() { try { return JSON.parse(localStorage.getItem(FOTO_NEU_KEY) || '{}') || {}; } catch (err) { return {}; } }
+function fotoNeuDa(id) { return !!fotoNeuLesen()[id]; }
+function fotoNeuSetzen(id) {
+    const m = fotoNeuLesen(); m[id] = Date.now();
+    try { localStorage.setItem(FOTO_NEU_KEY, JSON.stringify(m)); } catch (err) { /* egal */ }
+    if (aktuell && aktuell.id === id && (location.hash.split('/')[3] || 'uebersicht') !== 'fotos') {
+        const a = document.querySelector('.reiter a[href$="/fotos"]'); if (a) a.classList.add('blinkt');
+    }
+}
+function fotoNeuWeg(id) {
+    const m = fotoNeuLesen(); if (!m[id]) return; delete m[id];
+    try { localStorage.setItem(FOTO_NEU_KEY, JSON.stringify(m)); } catch (err) { /* egal */ }
+}
+
 async function fotosTab(e, el) {
     el.innerHTML = `
         <section class="karte-box">
@@ -2829,23 +2871,7 @@ async function fotosTab(e, el) {
     };
     await zeige();
 
-    const nimmAuf = async (dateien) => {
-        let n = 0;
-        for (const d of dateien) {
-            try {
-                const { blob, w, h } = await verkleinereFoto(d);
-                const zeit = d.lastModified && Math.abs(Date.now() - d.lastModified) < 7 * 864e5 ? d.lastModified : Date.now();
-                await DB.speichereFoto({ id: neueId(), einsatz: aktuell.id, zeit, bild: blob, w, h, notiz: '' });
-                n++;
-                await aendere((x) => x, true);
-            } catch (err) { toast(err.message); }
-        }
-        if (n) {
-            await aendere((d) => { d.verlauf.push({ zeit: Date.now(), text: `${n} Foto(s) hinzugefügt` }); return d; }, true);
-            toast(`${n} Foto(s) gespeichert`);
-            await zeige();
-        }
-    };
+    const nimmAuf = async (dateien) => { if (await fotosAufnehmen(dateien)) await zeige(); };
     $('#f-kamera').onchange = (ev) => { nimmAuf([...ev.target.files]); ev.target.value = ''; };
     $('#f-auswahl').onchange = (ev) => { nimmAuf([...ev.target.files]); ev.target.value = ''; };
 

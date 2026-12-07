@@ -568,6 +568,7 @@ async function liveFotos(cfg, id, ordner, dateien, sw = 'Einsatz') {
             notiz: String(m.notiz || '').slice(0, 500), von: String(m.von || 'anderes iPad').slice(0, 40), liveKey: key, liveEtag: d.etag,
         });
         liveLog('runter', `${sw}: Foto von ${String(m.von || 'anderes iPad').slice(0, 40)} ${da ? 'aktualisiert' : 'empfangen'} (${liveKb(bytes.length)})`, id);
+        if (!da) fotoNeuSetzen(id);
         neu = true;
     }
     if (hochNeu) await DB.setzeEinst('liveFotoHoch', hoch);
