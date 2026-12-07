@@ -382,6 +382,48 @@ async function liveKennungPruefen(cfg, neuAnlegen) {
     try { await liveEntpacke(new Uint8Array(await r.arrayBuffer()), key); } catch (err) { throw new LiveFehler('Passwort', 0); }
 }
 
+// ---------- Führungs-Passwort (im Adapter hinterlegt) ----------
+/**
+ * Der Adapter legt einen verschlüsselten Prüfwert ab, wenn dort ein Führungs-Passwort eingetragen ist.
+ * Dann hat ein iPad nur Vorrang (und schließt nur für alle ab), wenn dort das Passwort einmal eingegeben wurde.
+ * Ohne Datei ist die Rolle frei wählbar.
+ */
+async function liveFuehrungLaden(cfg) {
+    const key = 'v1/fuehrung.bin';
+    const r = await s3Anfrage(cfg, 'GET', key);
+    let schutz = null;
+    if (r.status !== 404) {
+        await s3Pruefe(r);
+        const o = await liveEntpacke(new Uint8Array(await r.arrayBuffer()), key);
+        const b64 = /^[A-Za-z0-9+/=]{16,100}$/;
+        if (!o || o.art !== 'fuehrung' || !/^[0-9a-f]{16}$/.test(o.id) || !b64.test(o.salz) || !b64.test(o.hash)) throw new LiveFehler('Format', 0);
+        schutz = { id: o.id, salz: o.salz, hash: o.hash, runden: Math.min(2000000, Math.max(100000, Number(o.runden) || 200000)) };
+    }
+    const anders = JSON.stringify(schutz) !== JSON.stringify(live.schutz || null);
+    live.schutz = schutz;
+    live.schutzZeit = Date.now();
+    if (anders) {
+        await DB.setzeEinst('fuehrungSchutz', schutz);
+        const x = document.getElementById('e-rolle-schutz');
+        if (x && typeof rolleSchutzHtml === 'function') x.innerHTML = rolleSchutzHtml(await DB.einst('rolle'), await DB.einst('fuehrungNachweis'));
+        if (typeof zeigeRolle === 'function') zeigeRolle();
+    }
+    return schutz;
+}
+async function liveFuehrungPruefen(passwort) {
+    const s = live.schutz;
+    if (!s) return true;
+    const bin = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
+    const basis = await crypto.subtle.importKey('raw', liveText.encode(String(passwort)), 'PBKDF2', false, ['deriveBits']);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: bin(s.salz), iterations: s.runden }, basis, 256));
+    const soll = bin(s.hash);
+    return bits.length === soll.length && bits.every((b, i) => b === soll[i]);
+}
+const liveFuehrungFrei = (nachweis) => !live.schutz || nachweis === live.schutz.id;
+async function liveIstFuehrung() {
+    return (await DB.einst('rolle')) === 'fuehrung' && liveFuehrungFrei(await DB.einst('fuehrungNachweis'));
+}
+
 // ---------- Protokoll der Übertragungen (nur auf diesem iPad, die letzten 60) ----------
 const LIVE_LOG_KEY = 'ffrLiveLog';
 function liveLogLesen() {
@@ -412,7 +454,8 @@ async function liveStarte() {
     const neu = JSON.stringify(cfg) !== JSON.stringify(live.cfg);
     live.cfg = cfg;
     live.an = bereit;
-    if (neu) { live.fotoListeAufgeraeumt = false; live.kennungOk = false; live.cache.clear(); live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
+    if (live.schutz === undefined) live.schutz = (await DB.einst('fuehrungSchutz')) || null;
+    if (neu) { live.schutzZeit = 0; live.fotoListeAufgeraeumt = false; live.kennungOk = false; live.cache.clear(); live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
     clearTimeout(live.timer);
     live.timer = null;
     if (bereit) liveTakt(300);
@@ -444,8 +487,11 @@ async function liveRunde() {
             live.nochmal = false;
             const cfg = live.cfg;
             await liveSchluessel(cfg);
-            live.fuehrung = (await DB.einst('rolle')) === 'fuehrung';
             if (!live.kennungOk) { await liveKennungPruefen(cfg); live.kennungOk = true; }
+            if (Date.now() - (live.schutzZeit || 0) > 5 * 60 * 1000) {
+                await liveFuehrungLaden(cfg).catch((err) => { if (err.code === 'Passwort' || err.code === 'Format') liveLog('fehler', 'Führungs-Passwort aus dem Adapter nicht lesbar (anderes Einsatz-Passwort im Adapter?)'); else throw err; });
+            }
+            live.fuehrung = await liveIstFuehrung();
             const grenze = Date.now() - LIVE_STUNDEN * 3600 * 1000;
             // offene Einsätze; abgeschlossene nur, wenn das Führungs-iPad sie für alle geschlossen hat
             // (damit das Abschließen und ein späteres Wiederöffnen überall ankommt)

@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.19.0';
+const APP_VERSION = '1.20.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -2711,8 +2711,6 @@ function fuehreZusammen(ziel, q, von) {
         const alt = z.blatt[k];
         if (leer(alt)) { z.blatt[k] = w; zahl.felder++; continue; }
         if (JSON.stringify(alt) === JSON.stringify(w)) continue;
-        // Patientendaten (Reanimation) nie als Notiz in den Einsatzablauf und damit in den Einsatzbericht
-        if (/^rea_/.test(k)) continue;
         if (Array.isArray(alt) && Array.isArray(w)) {
             const s = new Set(alt.map((x) => JSON.stringify(x)));
             const neu = w.filter((x) => !s.has(JSON.stringify(x)));
@@ -2926,7 +2924,8 @@ async function mehr(e, el) {
     const fuehrung = (await DB.einst('rolle')) !== 'weiteres';
     // Für alle abschließen nur, wenn dieses iPad ausdrücklich als Führungs-iPad eingestellt ist
     const rolleFest = await DB.einst('rolle');
-    const fuerAlle = live.an && rolleFest === 'fuehrung';
+    const fuerAlle = live.an && await liveIstFuehrung();
+    const gesperrt = live.an && rolleFest === 'fuehrung' && !fuerAlle;
     const senden = `<button class="knopf${fuehrung ? ' zweit' : ''}" id="senden">Stand senden (AirDrop)</button>`;
     const holen = `<label class="knopf${fuehrung ? '' : ' zweit'}">Stand eines anderen iPads übernehmen<input type="file" id="holen" accept="application/json,.json" hidden></label>`;
     el.innerHTML = `
@@ -2955,6 +2954,7 @@ async function mehr(e, el) {
         <section class="karte-box">
             <h3>Einsatz</h3>
             ${fuerAlle ? `<p class="klein-text">Dieses iPad ist das Führungs-iPad: Abschließen und Wiederöffnen gilt über den Live-Abgleich für alle iPads.</p>` : ''}
+            ${gesperrt ? '<p class="warnung">Dieses iPad ist als Führungs-iPad eingestellt, das Führungs-Passwort wurde hier aber noch nicht eingegeben. Bis dahin schließt es nur für sich ab und hat keinen Vorrang (Einrichtung → Rolle).</p>' : ''}
             ${live.an && !rolleFest ? `<p class="warnung">Die Rolle dieses iPads ist noch nicht festgelegt. Damit das ELW-iPad Einsätze für alle iPads abschließt, dort unter Einrichtung „Führungs-iPad (ELW)“ antippen.</p>` : ''}
             <div class="reihe">
                 <button class="knopf zweit" id="abschluss">${e.abgeschlossen ? (fuerAlle ? 'Für alle iPads wieder öffnen' : 'Wieder öffnen') : (fuerAlle ? 'Für alle iPads abschließen' : 'Als abgeschlossen markieren')}</button>
@@ -3208,7 +3208,6 @@ async function erstellePdf(e) {
     zeile('Anfahrt', teile(a.anf, /^Anfahrtsweg:\s*/).join('\n')); zeile('Bereitstellungsraum', teile(a.br, /^Bereitstellungsraum:\s*/).join('\n'));
     zeile('Hinweise', teile(a.hw, /^Hinweis:\s*/).join('\n')); zeile('Gefahrgut', teile(a.gg, /^Gefahrstoff:\s*/).join('\n'));
     zeile('Rückmeldungen', staerkeText(e));
-    if (reaAusgefuellt(e)) zeile('Reanimation', 'Protokoll mit Patientendaten wurde separat erstellt (Reiter Reanimation).');
     if (protAusgefuellt(e)) zeile('Einsatzprotokoll', 'Verbrauchsmaterial, Fahrten, Defekte und Vorkommnisse im separaten Einsatzprotokoll (Reiter Protokoll).');
     zeile('Koordinaten', a.lat && a.lon ? `${a.lat}, ${a.lon}  (UTM ${utmText(a.lat, a.lon)})` : '');
 
@@ -3268,7 +3267,8 @@ async function erstellePdf(e) {
             else zeile(f.l, w);
         }
     }
-    for (const [def, name] of [[VU, 'Verkehrsunfall'], [FUNK, 'Funk']]) {
+    for (const [def, name] of [[VU, 'Verkehrsunfall'], [REA, 'Reanimation'], [FUNK, 'Funk']]) {
+        if (def === REA && !reaAusgefuellt(e)) continue;
         for (const s of def) {
             const gefuellt = s.felder.filter((f) => { const w = feldWert(e, f); return Array.isArray(w) ? w.length : String(w).trim(); });
             if (!gefuellt.length) continue;
@@ -3495,7 +3495,8 @@ async function zeigeEinrichtung() {
                 <div class="feld"><span>Rolle dieses iPads</span><div class="chips">
                     <button type="button" class="chip${rolle === 'fuehrung' ? ' an' : ''}" data-rolle="fuehrung">Führungs-iPad (ELW)</button>
                     <button type="button" class="chip${rolle === 'weiteres' ? ' an' : ''}" data-rolle="weiteres">Weiteres iPad</button></div>
-                    <small id="e-rolle-hinweis">${rolleGesetzt ? '' : '<b class="rot-text">Noch nicht festgelegt – bitte antippen. </b>'}Das Führungs-iPad führt die Lage und schließt Einsätze über den Live-Abgleich für alle iPads ab. Weitere iPads schicken ihren Stand per AirDrop dorthin (Einsatz → Export) und schließen nur für sich ab.</small></div>
+                    <small id="e-rolle-hinweis">${rolleGesetzt ? '' : '<b class="rot-text">Noch nicht festgelegt – bitte antippen. </b>'}Das Führungs-iPad führt die Lage und schließt Einsätze über den Live-Abgleich für alle iPads ab. Weitere iPads schicken ihren Stand per AirDrop dorthin (Einsatz → Export) und schließen nur für sich ab.</small>
+                    <div id="e-rolle-schutz">${rolleSchutzHtml(rolle, await DB.einst('fuehrungNachweis'))}</div></div>
                 <div class="feld"><span>Darstellung</span><div class="chips">
                     ${[['auto', 'Automatisch (wie iPad)'], ['hell', 'Hell'], ['dunkel', 'Dunkel']].map(([k, l]) => `<button type="button" class="chip${design === k ? ' an' : ''}" data-design="${k}">${l}</button>`).join('')}</div>
                     <small>Dunkel blendet nachts im Fahrzeug weniger. Karte und Arbeitsblatt bleiben hell, damit sie lesbar sind.</small></div>
@@ -3681,13 +3682,25 @@ async function zeigeEinrichtung() {
         $('#e-wach').classList.toggle('an', an);
         bildschirmAn();
     };
+    const rolleSchutzNeu = async () => { const x = $('#e-rolle-schutz'); if (x) x.innerHTML = rolleSchutzHtml(await DB.einst('rolle'), await DB.einst('fuehrungNachweis')); };
     $$('[data-rolle]').forEach((b) => {
         b.onclick = async () => {
+            if (b.dataset.rolle === 'fuehrung') {
+                // Ist im Adapter ein Führungs-Passwort hinterlegt, nur mit Passwort
+                if (live.an && live.cfg) { try { await liveSchluessel(live.cfg); await liveFuehrungLaden(live.cfg); } catch (err) { /* letzter bekannter Stand gilt */ } }
+                if (!liveFuehrungFrei(await DB.einst('fuehrungNachweis')) && !(await fuehrungsPasswortDialog())) return;
+            } else await DB.setzeEinst('fuehrungNachweis', null);
             await DB.setzeEinst('rolle', b.dataset.rolle);
             $$('[data-rolle]').forEach((x) => x.classList.toggle('an', x === b));
             const h = $('#e-rolle-hinweis b'); if (h) h.remove();
+            await rolleSchutzNeu();
             zeigeRolle();
+            liveAnstossen();
         };
+    });
+    $('#e-rolle-schutz').addEventListener('click', async (ev) => {
+        if (!ev.target.closest('[data-fpw]')) return;
+        if (await fuehrungsPasswortDialog()) { await rolleSchutzNeu(); zeigeRolle(); liveAnstossen(); }
     });
     $('#e-vorlage').onchange = async (ev) => {
         try {
@@ -3782,8 +3795,62 @@ function setzeDesign(d) {
 
 async function zeigeRolle() {
     const r = (await DB.einst('rolle')) || 'fuehrung';
+    const frei = liveFuehrungFrei(await DB.einst('fuehrungNachweis'));
     const h = $('#seite h1');
-    if (h) h.innerHTML = `Einsätze ${r === 'fuehrung' ? '<span class="marke neu" title="Führungs-iPad">ELW</span>' : ''}`;
+    if (h) h.innerHTML = `Einsätze ${r === 'fuehrung' && frei ? '<span class="marke neu" title="Führungs-iPad">ELW</span>' : ''}`;
+}
+
+/** Hinweis unter der Rolle: Führungs-Passwort aus dem Adapter */
+function rolleSchutzHtml(rolle, nachweis) {
+    if (!live.schutz) return live.an ? '<small>Im Adapter ist kein Führungs-Passwort hinterlegt – jedes iPad kann „Führungs-iPad“ wählen.</small>' : '';
+    if (rolle !== 'fuehrung') return '<small>Für „Führungs-iPad (ELW)“ ist das Führungs-Passwort nötig (im Adapter hinterlegt).</small>';
+    if (liveFuehrungFrei(nachweis)) return '<small>Führungs-Passwort bestätigt.</small>';
+    return `<small><b class="rot-text">Führungs-Passwort nicht bestätigt (neu oder geändert).</b> Bis zur Eingabe hat dieses iPad keinen Vorrang und schließt nur für sich ab.</small>
+        <div class="reihe mt"><button type="button" class="knopf klein" data-fpw>Führungs-Passwort eingeben</button></div>`;
+}
+
+/** Abfrage des Führungs-Passworts (verdeckt; nach 5 Fehlversuchen 1 Minute gesperrt) */
+function fuehrungsPasswortDialog() {
+    return new Promise((fertig) => {
+        const d = document.createElement('div');
+        d.className = 'dlg-hg';
+        d.innerHTML = `<div class="dlg" role="dialog" aria-label="Führungs-Passwort">
+            <div class="dlg-kopf"><h2>Führungs-Passwort</h2></div>
+            <p>Nur wer das Führungs-Passwort kennt, kann dieses iPad als Führungs-iPad (ELW) einstellen. Es ist im Adapter hinterlegt.</p>
+            <input type="password" class="geheim" id="fpw-ein" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Führungs-Passwort">
+            <p class="rot-text" id="fpw-fehler" hidden></p>
+            <div class="reihe mt"><button type="button" class="knopf" data-d="ok">Bestätigen</button><button type="button" class="knopf zweit" data-d="ab">Abbrechen</button></div></div>`;
+        document.body.appendChild(d);
+        const ein = $('#fpw-ein', d), fehler = $('#fpw-fehler', d);
+        const zeige = (t) => { fehler.textContent = t; fehler.hidden = !t; };
+        const ende = (ok) => { d.remove(); fertig(ok); };
+        const sperre = () => { try { return JSON.parse(localStorage.getItem('ffrFpwSperre') || '{}'); } catch (err) { return {}; } };
+        const pruefen = async () => {
+            const sp = sperre();
+            if (sp.bis && sp.bis > Date.now()) { zeige(`Zu viele Fehlversuche – bitte ${Math.ceil((sp.bis - Date.now()) / 1000)} Sekunden warten.`); return; }
+            if (!ein.value) return;
+            const ok = await liveFuehrungPruefen(ein.value);
+            ein.value = '';
+            if (ok) {
+                localStorage.removeItem('ffrFpwSperre');
+                await DB.setzeEinst('fuehrungNachweis', live.schutz ? live.schutz.id : null);
+                toast('Führungs-Passwort bestätigt');
+                ende(true);
+                return;
+            }
+            const n = (sp.n || 0) + 1;
+            localStorage.setItem('ffrFpwSperre', JSON.stringify(n >= 5 ? { n: 0, bis: Date.now() + 60000 } : { n }));
+            zeige(n >= 5 ? 'Passwort falsch. Zu viele Fehlversuche – 1 Minute gesperrt.' : 'Passwort falsch.');
+            ein.focus();
+        };
+        d.addEventListener('click', (ev) => {
+            const b = ev.target.closest('button');
+            if (b && b.dataset.d === 'ab') ende(false);
+            if (b && b.dataset.d === 'ok') pruefen();
+        });
+        ein.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') pruefen(); });
+        setTimeout(() => ein.focus(), 50);
+    });
 }
 
 // ---------- Start ----------
