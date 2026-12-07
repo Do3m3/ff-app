@@ -524,3 +524,8 @@ table.tab input { min-height: 40px; }
 .live-zeile.ok { border-left-color: #2e7d32; }
 .live-zeile.fehler { border-left-color: #c62828; }
 .live-zeile.fehler > b { color: #c62828; }
+
+/* Archiv in der Einsatzliste */
+.archiv-kopf { display: block; width: calc(100% - 16px); margin: 12px 8px 4px; padding: 10px 12px; text-align: left; border: 0; border-radius: 10px; background: var(--hg); color: var(--text2); font-weight: 600; font-size: 14px; }
+.archiv .eintrag { opacity: .85; }
+.leer.klein { padding: 16px; font-size: 14px; }

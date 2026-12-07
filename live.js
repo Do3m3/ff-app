@@ -248,6 +248,17 @@ function liveZusammen(l, f) {
     if (f.wetter && (!z.wetter || (f.wetter.abgerufen || 0) > (z.wetter.abgerufen || 0))) { z.wetter = f.wetter; bereiche.add('wetter'); }
     if (f.alarm && (!z.alarm || (f.alarm.ts || 0) > (z.alarm.ts || 0))) { z.alarm = f.alarm; bereiche.add('alarm'); }
     if (f.staerke && (!z.staerke || (f.staerke.ts || 0) > (z.staerke.ts || 0))) { z.staerke = f.staerke; bereiche.add('staerke'); }
+    // Abschließen bzw. Wiederöffnen durch das Führungs-iPad gilt für alle
+    const ab = f.abschlussAlle;
+    if (ab && (!z.abschlussAlle || ab.ts > (z.abschlussAlle.ts || 0))) {
+        z.abschlussAlle = ab;
+        if (!!z.abgeschlossen !== ab.an) {
+            z.abgeschlossen = ab.an;
+            z.abgeschlossenZeit = ab.an ? ab.ts : 0;
+            z.verlauf = [...(Array.isArray(z.verlauf) ? z.verlauf : []), { zeit: Date.now(), text: ab.an ? `Einsatz vom Führungs-iPad (${ab.von}) für alle abgeschlossen` : `Einsatz vom Führungs-iPad (${ab.von}) wieder geöffnet` }];
+            bereiche.add('abschluss');
+        }
+    }
     z.lz = lz; z.lg = lg;
     return { e: z, bereiche };
 }
@@ -268,6 +279,9 @@ function liveBereinige(x) {
     }
     e.zeichnung = zb;
     e.staerke = liveStaerkeSauber(x.staerke);
+    const ab = x.abschlussAlle;
+    e.abschlussAlle = ab && typeof ab === 'object' && Number.isFinite(Number(ab.ts))
+        ? { an: ab.an === true, ts: Number(ab.ts), von: String(ab.von || 'Führungs-iPad').slice(0, 40) } : undefined;
     e.wetter = x.wetter && typeof x.wetter === 'object'
         ? Object.fromEntries(Object.entries(x.wetter).filter(([k, v]) => /^[a-z]{1,20}$/i.test(k) && Number.isFinite(v))) : undefined;
     if (e.wetter && !Number.isFinite(e.wetter.windAus)) e.wetter = undefined;
@@ -349,7 +363,13 @@ async function liveRunde() {
             await liveSchluessel(cfg);
             if (!live.kennungOk) { await liveKennungPruefen(cfg); live.kennungOk = true; }
             const grenze = Date.now() - LIVE_STUNDEN * 3600 * 1000;
-            const liste = (await DB.alle()).filter((e) => !e.abgeschlossen && Math.max(e.geaendert || 0, e.letzterAlarm || 0, e.angelegt || 0) >= grenze);
+            // offene Einsätze; abgeschlossene nur, wenn das Führungs-iPad sie für alle geschlossen hat
+            // (damit das Abschließen und ein späteres Wiederöffnen überall ankommt)
+            const liste = (await DB.alle()).filter((e) => {
+                const ab = e.abschlussAlle;
+                if (e.abgeschlossen && !(ab && ab.an && ab.ts >= grenze)) return false;
+                return Math.max(e.geaendert || 0, e.letzterAlarm || 0, e.angelegt || 0, (ab && ab.ts) || 0) >= grenze;
+            });
             let warnung = '';
             for (const e of liste) {
                 const w = await liveEinsatz(cfg, e.id);
@@ -445,6 +465,7 @@ async function liveAnzeigen(id, bereiche) {
     const neu = await DB.hole(id);
     if (!neu) return;
     if (i >= 0) einsaetze[i] = neu;
+    if (bereiche && bereiche.has('abschluss')) zeigeListe();
     if (!aktuell || aktuell.id !== id) { live.ausstehend = null; return; }
     const offen = live.ausstehend && live.ausstehend.id === id ? live.ausstehend.bereiche : new Set();
     for (const b of bereiche || []) offen.add(b);
@@ -454,6 +475,7 @@ async function liveAnzeigen(id, bereiche) {
     if (fokus || live.beruehrt || document.querySelector('.dlg-hg')) { live.ausstehend = { id, bereiche: offen }; aktuell = { ...neu }; return; }
     live.ausstehend = null;
     aktuell = neu;
+    if (offen.has('abschluss')) { zeigeListe(); const y = $('#haupt').scrollTop; zeigeEinsatz(aktuell, tab); $('#haupt').scrollTop = y; return; }
     const relevant = [...offen].some((b) => (LIVE_TAB_BEREICHE[tab] || []).includes(b));
     if (!relevant) return;
     if (tab === 'uebersicht') {

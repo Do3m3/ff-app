@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.11.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -71,7 +71,7 @@ function zeigeListe() {
         return;
     }
     const aktivId = aktuell && aktuell.id;
-    el.innerHTML = einsaetze.map((e) => {
+    const eintrag = (e) => {
         const a = e.alarm || {};
         const zuletzt = Math.max(e.angelegt || 0, e.letzterAlarm || 0);
         const frisch = Date.now() - zuletzt < 2 * 60 * 60 * 1000 && !e.abgeschlossen;
@@ -83,15 +83,33 @@ function zeigeListe() {
             <div class="zeit">${datum(e.angelegt)} · ${uhr(e.angelegt)} Uhr${aktualisiert}${e.quelle === 'manuell' ? ' · von Hand' : ''}</div>
             <div class="ort">${esc(a.so || a.obj || a.adr || '')}</div>
         </a>`;
-    }).join('');
+    };
+    const offen = einsaetze.filter((e) => !e.abgeschlossen);
+    const archiv = einsaetze.filter((e) => e.abgeschlossen);
+    let archivAuf = false;
+    try { archivAuf = localStorage.getItem('ffrArchivAuf') === '1'; } catch (err) { /* egal */ }
+    if (aktivId && archiv.some((e) => e.id === aktivId)) archivAuf = true;
+    el.innerHTML = (offen.length ? offen.map(eintrag).join('') : '<div class="leer klein">Keine offenen Einsätze.</div>')
+        + (archiv.length ? `<button type="button" class="archiv-kopf" id="archiv-kopf" aria-expanded="${archivAuf}">${archivAuf ? '▾' : '▸'} Archiv (${archiv.length})</button>
+            <div class="archiv"${archivAuf ? '' : ' hidden'}>${archiv.map(eintrag).join('')}</div>` : '');
+    const k = $('#archiv-kopf');
+    if (k) k.onclick = () => {
+        const auf = k.getAttribute('aria-expanded') !== 'true';
+        try { localStorage.setItem('ffrArchivAuf', auf ? '1' : '0'); } catch (err) { /* egal */ }
+        zeigeListe();
+    };
 }
 
 // ---------- Speichern (immer frischen Stand lesen, nur das geänderte Feld schreiben) ----------
-function aendere(fn, sofort) {
+// auto = true: Änderung ohne eigenes Zutun (Wetter, aufgeklappte Abschnitte, Kräfte aus der AAO, Abschließen).
+// Alles andere zählt als Bearbeitung auf diesem iPad: so bearbeitete Einsätze werden archiviert statt gelöscht.
+function aendere(fn, sofort, auto) {
     if (!aktuell) return Promise.resolve();
     const id = aktuell.id;
+    if (fn.auto) auto = true;
+    const fnB = (d) => { const r = fn(d); if (r && !auto) r.bearbeitet = Date.now(); return r; };
     const los = async () => {
-        const neu = await DB.aendere(id, fn);
+        const neu = await DB.aendere(id, fnB);
         if (neu && aktuell && aktuell.id === id) {
             aktuell = neu;
             const i = einsaetze.findIndex((x) => x.id === id);
@@ -299,7 +317,7 @@ async function holeEinsatzWetter(e) {
     const ort = einsatzOrt(e);
     if (!ort) throw new Error('Keine Koordinaten im Alarm');
     const w = await holeWetter(ort[0], ort[1]);
-    await aendere((d) => { d.wetter = w; d.verlauf.push({ zeit: Date.now(), text: `Wetter abgerufen: Wind aus ${richtung16(w.windAus)}, ${zahlDe(w.wind)} km/h, ${zahlDe(w.temp, 1)} °C` }); return d; }, true);
+    await aendere((d) => { d.wetter = w; d.verlauf.push({ zeit: Date.now(), text: `Wetter abgerufen: Wind aus ${richtung16(w.windAus)}, ${zahlDe(w.wind)} km/h, ${zahlDe(w.temp, 1)} °C` }); return d; }, true, true);
     return w;
 }
 
@@ -895,7 +913,7 @@ function fvTeile(v) {
 function ablauf(e, el) {
     if (!Array.isArray(e.kraefte) || (e.kraefte.length === 0 && !e.kraefteBearbeitet)) {
         const fz = aaoListe((e.alarm || {}).aao).map((n) => ({ id: neueId(), name: n, ankunft: null }));
-        if (fz.length) { e.kraefte = fz; aendere((d) => { d.kraefte = fz; return d; }, true); }
+        if (fz.length) { e.kraefte = fz; aendere((d) => { d.kraefte = fz; return d; }, true, true); }
     }
     const jetztHM = () => { const n = new Date(); return `${z2(n.getHours())}:${z2(n.getMinutes())}`; };
     const chips = (gruppe, liste, mehrfach) => `<div class="chips">${liste.map((o) => `<button type="button" class="chip" data-fk-${mehrfach ? 'mehr' : 'wahl'}="${gruppe}" data-wert="${esc(o)}">${esc(o)}</button>`).join('')}</div>`;
@@ -1253,7 +1271,7 @@ function formularVerhalten(el, abschnitte, merkeOffen) {
     if (merkeOffen) el.addEventListener('toggle', () => {
         const offenNeu = $$('details[open]', el).map((d) => d.dataset.abschnitt);
         aktuell.blattOffen = offenNeu;
-        const fn = (d) => { d.blattOffen = offenNeu; return d; }; fn.key = 'offen';
+        const fn = (d) => { d.blattOffen = offenNeu; return d; }; fn.key = 'offen'; fn.auto = true;
         aendere(fn);
     }, true);
 }
@@ -2551,11 +2569,12 @@ async function leseStand(datei) {
     }
     const vorh = await DB.hole(d.einsatz.id);
     if (!vorh) {
-        const e = { ...d.einsatz, verlauf: [...(d.einsatz.verlauf || []), { zeit: Date.now(), text: `Von ${von} übernommen` }] };
+        const e = { ...d.einsatz, bearbeitet: Date.now(), verlauf: [...(d.einsatz.verlauf || []), { zeit: Date.now(), text: `Von ${von} übernommen` }] };
         await DB.speichere(e);
         return { id: e.id, text: 'Einsatz übernommen' };
     }
     const r = fuehreZusammen(vorh, d.einsatz, von);
+    r.e.bearbeitet = Date.now();
     await DB.speichere(r.e);
     if (neueFotos) r.e.verlauf.push({ zeit: Date.now(), text: `${neueFotos} Foto(s) von ${von} übernommen` });
     if (neueFotos) await DB.speichere(r.e);
@@ -2620,6 +2639,7 @@ async function fotosTab(e, el) {
                 const zeit = d.lastModified && Math.abs(Date.now() - d.lastModified) < 7 * 864e5 ? d.lastModified : Date.now();
                 await DB.speichereFoto({ id: neueId(), einsatz: aktuell.id, zeit, bild: blob, w, h, notiz: '' });
                 n++;
+                await aendere((x) => x, true);
             } catch (err) { toast(err.message); }
         }
         if (n) {
@@ -2639,7 +2659,7 @@ async function fotosTab(e, el) {
         const wert = ev.target.value;
         notizTimer[id] = setTimeout(async () => {
             const f = (await DB.fotos(aktuell.id)).find((x) => x.id === id);
-            if (f) { f.notiz = wert; await DB.speichereFoto(f); }
+            if (f) { f.notiz = wert; await DB.speichereFoto(f); await aendere((x) => x, true); }
         }, 400);
     });
     el.addEventListener('click', async (ev) => {
@@ -2653,6 +2673,8 @@ async function fotosTab(e, el) {
 // ---------- Export ----------
 async function mehr(e, el) {
     const fuehrung = (await DB.einst('rolle')) !== 'weiteres';
+    // Für alle abschließen nur, wenn dieses iPad ausdrücklich als Führungs-iPad eingestellt ist
+    const fuerAlle = live.an && (await DB.einst('rolle')) === 'fuehrung';
     const senden = `<button class="knopf${fuehrung ? ' zweit' : ''}" id="senden">Stand senden (AirDrop)</button>`;
     const holen = `<label class="knopf${fuehrung ? '' : ' zweit'}">Stand eines anderen iPads übernehmen<input type="file" id="holen" accept="application/json,.json" hidden></label>`;
     el.innerHTML = `
@@ -2680,8 +2702,9 @@ async function mehr(e, el) {
         </section>
         <section class="karte-box">
             <h3>Einsatz</h3>
+            ${fuerAlle ? `<p class="klein-text">Dieses iPad ist das Führungs-iPad: Abschließen und Wiederöffnen gilt über den Live-Abgleich für alle iPads.</p>` : ''}
             <div class="reihe">
-                <button class="knopf zweit" id="abschluss">${e.abgeschlossen ? 'Wieder öffnen' : 'Als abgeschlossen markieren'}</button>
+                <button class="knopf zweit" id="abschluss">${e.abgeschlossen ? (fuerAlle ? 'Für alle iPads wieder öffnen' : 'Wieder öffnen') : (fuerAlle ? 'Für alle iPads abschließen' : 'Als abgeschlossen markieren')}</button>
                 <button class="knopf gefahr" id="loeschen">Einsatz löschen</button>
             </div>
         </section>`;
@@ -2730,7 +2753,16 @@ async function mehr(e, el) {
     };
     $('#abschluss').onclick = async () => {
         const an = !aktuell.abgeschlossen;
-        await aendere((d) => { d.abgeschlossen = an; d.verlauf.push({ zeit: Date.now(), text: an ? 'Einsatz abgeschlossen' : 'Einsatz wieder geöffnet' }); return d; }, true);
+        if (fuerAlle && an && !confirm('Einsatz für alle iPads abschließen? Er kommt dann überall ins Archiv.')) return;
+        const name = (await DB.einst('geraetename')) || 'Führungs-iPad';
+        await aendere((d) => {
+            const jetzt = Date.now();
+            d.abgeschlossen = an;
+            d.abgeschlossenZeit = an ? jetzt : 0;
+            if (fuerAlle) d.abschlussAlle = { an, ts: jetzt, von: name };
+            d.verlauf.push({ zeit: jetzt, text: an ? `Einsatz abgeschlossen${fuerAlle ? ' (für alle iPads)' : ''}` : `Einsatz wieder geöffnet${fuerAlle ? ' (für alle iPads)' : ''}` });
+            return d;
+        }, true, true);
         route();
     };
     $('#loeschen').onclick = async () => {
@@ -3081,7 +3113,7 @@ function zeigeNeu() {
         const id = `m${jetzt.toString(36)}`;
         const alarm = { v: 1, id, sw, adr: $('#n-adr').value.trim(), txt: $('#n-txt').value.trim(), dt: `${datum(jetzt)} ${uhr(jetzt)} Uhr` };
         if (ort) { alarm.lat = ort[0]; alarm.lon = ort[1]; }
-        await DB.speichere({ id, quelle: 'manuell', test: false, alarm, angelegt: jetzt, geaendert: jetzt, verlauf: [{ zeit: jetzt, text: 'Einsatz von Hand angelegt' }], vorgang: [], blatt: {}, karte: { elemente: [] }, kraefte: [], abgeschlossen: false });
+        await DB.speichere({ id, quelle: 'manuell', test: false, alarm, angelegt: jetzt, geaendert: jetzt, verlauf: [{ zeit: jetzt, text: 'Einsatz von Hand angelegt' }], vorgang: [], blatt: {}, karte: { elemente: [] }, kraefte: [], abgeschlossen: false, bearbeitet: jetzt });
         await ladeListe();
         location.hash = `#/e/${id}/uebersicht`;
     };
@@ -3143,7 +3175,7 @@ async function aboHolen() {
 async function zeigeEinrichtung() {
     const schluessel = (await DB.einst('vapid')) || '';
     const geraet = (await DB.einst('geraetename')) || '';
-    const aufbewahrung = (await DB.einst('aufbewahrungTage')) || 0;
+    const aufbewahrung = archivTage(await DB.einst('aufbewahrungTage'));
     const rolle = (await DB.einst('rolle')) || 'fuehrung';
     const wach = (await DB.einst('wachBleiben')) !== false;
     const design = (await DB.einst('design')) || 'auto';
@@ -3222,9 +3254,10 @@ async function zeigeEinrichtung() {
                     <small>Im Reiter Funk mit einem Knopf übernehmen.</small></label>
                 <label class="feld ganz"><span>Atemschutzgeräteträger (je Zeile ein Name)</span><textarea id="e-agt" placeholder="Müller&#10;Schmidt">${esc(agtListe)}</textarea>
                     <small>Im Reiter Atemschutz nur noch antippen. Bleibt nur auf diesem iPad.</small></label>
-                <label class="feld"><span>Einsätze automatisch löschen nach</span><select id="e-aufb">
+                <label class="feld"><span>Archiv: abgeschlossene Einsätze löschen nach</span><select id="e-aufb">
                     ${[[0, 'nie'], [30, '30 Tagen'], [90, '90 Tagen'], [180, '180 Tagen'], [365, '1 Jahr']].map(([v, l]) => `<option value="${v}" ${Number(aufbewahrung) === v ? 'selected' : ''}>${l}</option>`).join('')}
-                </select></label>
+                </select>
+                    <small>Einsätze, die auf diesem iPad nicht bearbeitet wurden, löschen sich 24 Stunden nach dem letzten Alarm von selbst. Bearbeitete Einsätze kommen nach 24 Stunden ohne Änderung automatisch abgeschlossen ins Archiv.</small></label>
             </div>
             <p class="klein-text">Einsatzdaten enthalten personenbezogene Angaben (Adressen, Ansprechpartner). Sie bleiben nur auf diesem iPad. Bitte das iPad mit Code oder Face ID sichern.</p>
         </section>
@@ -3482,13 +3515,65 @@ async function zeigeRolle() {
 }
 
 // ---------- Start ----------
+/** Archiv-Frist in Tagen (nicht eingestellt = 1 Jahr, 0 = nie) */
+function archivTage(v) {
+    return v === undefined || v === null || v === '' ? 365 : Number(v) || 0;
+}
+
+/** Für ältere Einsätze ohne Merker: hat jemand auf diesem iPad etwas eingetragen? */
+async function hatAlterInhalt(e) {
+    if ((e.vorgang || []).length || ((e.karte || {}).elemente || []).length || e.kraefteBearbeitet) return true;
+    if (Object.entries(e.blatt || {}).some(([k, v]) => !k.startsWith('w_') && k !== 'ep_agt' && String(v === undefined || v === null ? '' : (typeof v === 'object' ? JSON.stringify(v) : v)).replace(/[\[\]{}"]/g, '').trim())) return true;
+    if (Object.values(e.zeichnung || {}).some((l) => (l || []).length)) return true;
+    if (((e.atemschutz || {}).trupps || []).length) return true;
+    return (await DB.fotos(e.id)).length > 0;
+}
+
+const TAG_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Aufräumen (beim Start und alle 30 Minuten):
+ *  - nicht auf diesem iPad bearbeitet: 24 h nach dem letzten Alarm löschen (offen oder abgeschlossen)
+ *  - bearbeitet und offen: nach 24 h ohne Änderung automatisch abschließen (Archiv)
+ *  - im Archiv: nach der eingestellten Frist löschen (Standard 1 Jahr)
+ * Der gerade geöffnete Einsatz wird nie angefasst.
+ */
 async function aufraeumen() {
-    const tage = Number(await DB.einst('aufbewahrungTage')) || 0;
-    if (!tage) return;
-    const grenze = Date.now() - tage * 24 * 60 * 60 * 1000;
-    const zuletzt = (e) => Math.max(e.angelegt || 0, e.letzterAlarm || 0, e.geaendert || 0);
-    for (const e of await DB.alle()) if (zuletzt(e) < grenze) { await DB.loescheFotosVon(e.id); await DB.loesche(e.id); }
-    // Empfangsprotokoll und liegengebliebene Rohdaten ebenfalls nach der Frist löschen
+    const jetzt = Date.now();
+    const tage = archivTage(await DB.einst('aufbewahrungTage'));
+    let geaendert = false;
+    for (const e of await DB.alle()) {
+        if (aktuell && aktuell.id === e.id) continue;
+        // Merker für ältere Einsätze einmalig setzen
+        if (e.bearbeitet === undefined) {
+            const b = (await hatAlterInhalt(e)) ? (e.geaendert || e.angelegt || jetzt) : 0;
+            await DB.aendere(e.id, (d) => { d.bearbeitet = b; return d; });
+            e.bearbeitet = b;
+        }
+        const alarm = Math.max(e.angelegt || 0, e.letzterAlarm || 0);
+        if (!e.bearbeitet) {
+            if (jetzt - alarm > TAG_MS) { await DB.loescheFotosVon(e.id); await DB.loesche(e.id); geaendert = true; }
+            continue;
+        }
+        if (!e.abgeschlossen) {
+            const ruhe = Math.max(alarm, e.bearbeitet || 0, e.geaendert || 0);
+            if (jetzt - ruhe > TAG_MS) {
+                await DB.aendere(e.id, (d) => {
+                    d.abgeschlossen = true;
+                    d.abgeschlossenZeit = jetzt;
+                    d.verlauf = [...(d.verlauf || []), { zeit: jetzt, text: 'Automatisch abgeschlossen und archiviert (24 Stunden ohne Änderung)' }];
+                    return d;
+                });
+                geaendert = true;
+            }
+            continue;
+        }
+        const seit = e.abgeschlossenZeit || Math.max(alarm, e.bearbeitet || 0, e.geaendert || 0);
+        if (tage && jetzt - seit > tage * TAG_MS) { await DB.loescheFotosVon(e.id); await DB.loesche(e.id); geaendert = true; }
+    }
+    if (geaendert) await ladeListe();
+    // Empfangsprotokoll und liegengebliebene Rohdaten nach 30 Tagen löschen
+    const grenze = jetzt - 30 * TAG_MS;
     try {
         const c = await caches.open(EINGANG);
         const prot = (await eingangProtokoll()).filter((x) => (x.zeit || 0) >= grenze);
@@ -3549,6 +3634,7 @@ async function start() {
     // beim Zurückkehren in die App Liste auffrischen (Push kam, während die App im Hintergrund war)
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { ladeListe(); nachholen(); } bildschirmAn(); });
     await aufraeumen().catch(() => {});
+    setInterval(() => { if (!document.hidden) aufraeumen().catch(() => {}); }, 30 * 60 * 1000);
     fieldMapsLink = (await DB.einst('fieldMaps')) || '';
     await nachholen();
     await liveStarte().catch((err) => console.warn('Live-Abgleich:', err));
