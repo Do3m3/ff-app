@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.13.0';
+const APP_VERSION = '1.14.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -3378,7 +3378,8 @@ async function zeigeEinrichtung() {
         <section class="karte-box schritt ${schluessel ? 'ok' : ''}">
             <h2>Schlüssel aus dem Adapter eintragen</h2>
             <p>In der Adapter-Einstellung im Reiter <b>iPad-Push</b> den „Schlüssel für die App“ kopieren und hier einfügen.</p>
-            <div class="mit-knopf"><input id="e-schluessel" class="code" value="${esc(schluessel)}" placeholder="B…" autocapitalize="off" autocomplete="off" spellcheck="false"><button class="knopf zweit" id="e-schluessel-ok">Speichern</button></div>
+            <div class="mit-knopf"><input id="e-schluessel" class="code geheim" type="password" value="" placeholder="${schluessel ? 'Hinterlegt – zum Ändern neuen Schlüssel einfügen' : 'Schlüssel einfügen'}" autocapitalize="off" autocomplete="off" spellcheck="false"><button class="knopf zweit" id="e-schluessel-ok">Speichern</button></div>
+            <p class="klein-text">${schluessel ? 'Ein Schlüssel ist hinterlegt. Er wird nicht angezeigt und lässt sich nicht herauskopieren.' : 'Noch kein Schlüssel hinterlegt.'}</p>
         </section>
         <section class="karte-box schritt ${abo && erlaubt === 'granted' ? 'ok' : ''}">
             <h2>Mitteilungen erlauben und registrieren</h2>
@@ -3447,9 +3448,9 @@ async function zeigeEinrichtung() {
                     <small>Standardmäßig aus. Ausgeschaltet arbeitet das iPad wie bisher für sich.</small></div>
                 <label class="feld"><span>Standort</span><select id="l-ort">${LIVE_ORTE.map(([k, l]) => `<option value="${k}" ${(lc.ort || 'fsn1') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
                 <label class="feld"><span>Bucket-Name</span><input id="l-bucket" value="${esc(lc.bucket || '')}" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
-                <label class="feld"><span>Access Key</span><input id="l-ak" type="password" value="${esc(lc.ak || '')}" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
-                <label class="feld"><span>Secret Key</span><input id="l-sk" type="password" value="${esc(lc.sk || '')}" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
-                <label class="feld ganz"><span>Einsatz-Passwort (auf allen iPads und im Adapter gleich)</span><input id="l-pw" type="password" value="${esc(lc.pw || '')}" autocapitalize="off" autocomplete="new-password" spellcheck="false">
+                <label class="feld"><span>Access Key</span><input id="l-ak" class="geheim" type="password" value="" placeholder="${lc.ak ? 'Hinterlegt – zum Ändern neu eintragen' : ''}" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+                <label class="feld"><span>Secret Key</span><input id="l-sk" class="geheim" type="password" value="" placeholder="${lc.sk ? 'Hinterlegt – zum Ändern neu eintragen' : ''}" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+                <label class="feld ganz"><span>Einsatz-Passwort (auf allen iPads und im Adapter gleich)</span><input id="l-pw" class="geheim" type="password" value="" placeholder="${lc.pw ? 'Hinterlegt – zum Ändern neu eintragen' : ''}" autocapitalize="off" autocomplete="new-password" spellcheck="false">
                     <small>Mindestens 12 Zeichen. Damit wird verschlüsselt. Es bleibt auf diesem iPad und wird nie übertragen.</small></label>
             </div>
             <div class="reihe mt"><button class="knopf" id="l-speichern">Speichern</button><button class="knopf zweit" id="l-test">Verbindung testen</button></div>
@@ -3478,6 +3479,7 @@ async function zeigeEinrichtung() {
 
     $('#e-schluessel-ok').onclick = async () => {
         const k = $('#e-schluessel').value.trim();
+        if (!k) { toast(schluessel ? 'Kein neuer Schlüssel eingefügt – der hinterlegte bleibt' : 'Bitte den Schlüssel einfügen'); return; }
         try { if (schluesselBytes(k).length !== 65) throw new Error(); } catch (err) { toast('Das ist kein gültiger Schlüssel'); return; }
         await DB.setzeEinst('vapid', k);
         toast('Schlüssel gespeichert');
@@ -3509,7 +3511,7 @@ async function zeigeEinrichtung() {
     }
     // Live-Abgleich
     let liveAn = !!lc.an;
-    const liveFelderLesen = () => ({ an: liveAn, ort: $('#l-ort').value, bucket: $('#l-bucket').value.trim().toLowerCase(), ak: $('#l-ak').value.trim(), sk: $('#l-sk').value.trim(), pw: $('#l-pw').value });
+    const liveFelderLesen = () => ({ an: liveAn, ort: $('#l-ort').value, bucket: $('#l-bucket').value.trim().toLowerCase(), ak: $('#l-ak').value.trim() || lc.ak || '', sk: $('#l-sk').value.trim() || lc.sk || '', pw: $('#l-pw').value || lc.pw || '' });
     const liveFehltWas = (c) => {
         if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(c.bucket)) return 'Bucket-Name fehlt oder ist ungültig (nur Kleinbuchstaben, Ziffern und Bindestriche).';
         if (!c.ak || !c.sk) return 'Access Key und Secret Key eintragen.';
@@ -3521,6 +3523,8 @@ async function zeigeEinrichtung() {
         const fehlt = c.an ? liveFehltWas(c) : '';
         if (fehlt) { liveAn = false; c.an = false; $('#l-an').classList.remove('an'); alert(fehlt); }
         await DB.setzeEinst('live', c);
+        Object.assign(lc, c);
+        for (const f of ['ak', 'sk', 'pw']) { const i = $(`#l-${f}`); i.value = ''; i.placeholder = c[f] ? 'Hinterlegt – zum Ändern neu eintragen' : ''; }
         await liveStarte();
         $('#l-box').classList.toggle('ok', live.an);
         $('#l-status').textContent = live.an ? 'Eingeschaltet. Offene Einsätze werden abgeglichen.' : 'Ausgeschaltet.';
@@ -3770,6 +3774,11 @@ async function aufraeumen() {
         const alt = (await DB.einst('pushProtokoll')) || [];
         if (alt.length) await DB.setzeEinst('pushProtokoll', alt.filter((x) => (x.zeit || 0) >= grenze));
     } catch (err) { /* egal */ }
+}
+
+// Schlüssel und Passwörter: nie herauskopieren oder herausziehen (Einfügen bleibt möglich)
+for (const art of ['copy', 'cut', 'dragstart']) {
+    document.addEventListener(art, (ev) => { if (ev.target && ev.target.closest && ev.target.closest('.geheim')) ev.preventDefault(); }, true);
 }
 
 async function start() {
