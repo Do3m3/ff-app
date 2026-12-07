@@ -535,3 +535,9 @@ table.tab input { min-height: 40px; }
 .zb-flaeche.notiz { background-color: #fff; background-image: linear-gradient(#eef1f5 1px, transparent 1px); background-size: 100% 4.5%; }
 #zb-text-ein { min-height: 120px; }
 .zb-werkzeuge { position: sticky; z-index: 400; background: var(--flaeche); margin: 0 -10px 6px; padding: 8px 10px; border-radius: 10px; box-shadow: 0 4px 10px rgba(0, 0, 0, .08); }
+.live-log td { padding: 3px 6px; font-size: 13px; vertical-align: top; }
+.live-log td:first-child { white-space: nowrap; color: var(--text2); width: 1%; }
+.live-log .pfeil { width: 1%; font-weight: 700; text-align: center; }
+.live-log .hoch .pfeil { color: #1565c0; }
+.live-log .runter .pfeil { color: #2e7d32; }
+.live-log .fehler td { color: #c62828; }

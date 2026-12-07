@@ -177,7 +177,7 @@ function liveListen(...es) {
             // Meldungen eines Trupps nie verlieren, egal welcher Stand gewinnt
             mische: (w, anderer) => {
                 const m = new Map();
-                for (const x of [...(w.meldungen || []), ...(anderer.meldungen || [])]) m.set(`${x.zeit}|${x.tf}|${x.tm}`, x);
+                for (const x of [...(w.meldungen || []), ...(anderer.meldungen || [])]) m.set(`${x.zeit}|${x.tf}|${x.tm}|${x.tm2 || ''}`, x);
                 return { ...w, meldungen: [...m.values()].sort((a, b) => (a.zeit || 0) - (b.zeit || 0)) };
             },
         },
@@ -338,10 +338,29 @@ async function liveKennungPruefen(cfg, neuAnlegen) {
     const r = await s3Anfrage(cfg, 'GET', key);
     if (r.status === 404 || neuAnlegen) {
         await s3Pruefe(await s3Anfrage(cfg, 'PUT', key, { body: await liveVerpacke({ v: 1, art: 'kennung', ts: Date.now() }, key), typ: 'application/octet-stream' }));
+        liveLog('info', 'Prüfdatei für das Einsatz-Passwort angelegt');
         return;
     }
     await s3Pruefe(r);
     try { await liveEntpacke(new Uint8Array(await r.arrayBuffer()), key); } catch (err) { throw new LiveFehler('Passwort', 0); }
+}
+
+// ---------- Protokoll der Übertragungen (nur auf diesem iPad, die letzten 60) ----------
+const LIVE_LOG_KEY = 'ffrLiveLog';
+function liveLogLesen() {
+    try { const l = JSON.parse(localStorage.getItem(LIVE_LOG_KEY) || '[]'); return Array.isArray(l) ? l : []; } catch (err) { return []; }
+}
+/** art: 'hoch' | 'runter' | 'fehler' | 'info'; id: Einsatz (für die Anzeige in der Übersicht) */
+function liveLog(art, text, id) {
+    const l = liveLogLesen();
+    if (art === 'fehler' && l[0] && l[0].art === 'fehler' && l[0].text === text) { l[0].zeit = Date.now(); l[0].n = (l[0].n || 1) + 1; } else l.unshift({ zeit: Date.now(), art, text: String(text).slice(0, 200), id: id || '' });
+    try { localStorage.setItem(LIVE_LOG_KEY, JSON.stringify(l.slice(0, 60))); } catch (err) { /* egal */ }
+}
+const liveKb = (n) => (n >= 1024 * 1024 ? `${zahlDe(n / 1048576, 1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+function liveLogHtml(liste) {
+    if (!liste.length) return '<p class="klein-text">Noch keine Übertragungen.</p>';
+    const zeichen = { hoch: '↑', runter: '↓', fehler: '!', info: '·' };
+    return `<table class="tab live-log"><tbody>${liste.map((x) => `<tr class="${x.art}"><td>${uhr(x.zeit)}:${z2(new Date(x.zeit).getSeconds())}</td><td class="pfeil">${zeichen[x.art] || '·'}</td><td>${esc(x.text)}${x.n > 1 ? ` (${x.n}×)` : ''}</td></tr>`).join('')}</tbody></table>`;
 }
 
 // ---------- Ablauf ----------
@@ -406,6 +425,7 @@ async function liveRunde() {
         } while (live.nochmal && live.an);
     } catch (err) {
         live.status = { ok: false, zeit: Date.now(), text: liveFehlerText(err) };
+        liveLog('fehler', live.status.text);
     } finally {
         live.laeuft = false;
         liveZeigeStatus();
@@ -428,6 +448,7 @@ async function liveEinsatz(cfg, id) {
             const bytes = new Uint8Array(await r.arrayBuffer());
             if (bytes.length > LIVE_MAX) throw new LiveFehler('Groesse', 0);
             const obj = await liveEntpacke(bytes, d.key);
+            obj.__groesse = bytes.length;
             fremd.push(obj);
             quellen.set(d.key, { von: String(obj.von || (obj.art === 'staerke' ? 'Adapter' : 'iPad')).slice(0, 40), art: obj.art === 'staerke' ? 'staerke' : 'stand', zeit: Number(obj.ts) || d.zeit });
             live.gesehen.set(d.key, d.etag);
@@ -462,6 +483,11 @@ async function liveEinsatz(cfg, id) {
     });
     const stand = ergebnis || (await DB.hole(id));
     if (!stand) return warnung;
+    const sw = ((stand.alarm || {}).sw || 'Einsatz').slice(0, 40);
+    for (const obj of fremd) {
+        if (obj.art === 'staerke') liveLog('runter', `${sw}: Stärkemeldung vom Adapter (Komme ${obj.ja}, Komme nicht ${obj.nein}, Offen ${obj.offen})`, id);
+        else if (obj.art === 'stand') liveLog('runter', `${sw}: Stand von ${String(obj.von || 'iPad').slice(0, 40)} empfangen (${liveKb(obj.__groesse || 0)})${bereiche.size ? '' : ', nichts Neues'}`, id);
+    }
     live.basis.set(id, liveKlon(stand));
 
     // eigenen Stand hochladen, wenn er sich seit dem letzten Mal geändert hat
@@ -474,11 +500,12 @@ async function liveEinsatz(cfg, id) {
         else {
             await s3Pruefe(await s3Anfrage(cfg, 'PUT', eigen, { body: daten, typ: 'application/octet-stream' }));
             live.hochgeladen.set(id, pruef);
+            liveLog('hoch', `${sw}: eigener Stand hochgeladen (${liveKb(daten.length)})`, id);
         }
     }
     // Fotos
     try {
-        if (await liveFotos(cfg, id, ordner, dateien)) bereiche.add('fotos');
+        if (await liveFotos(cfg, id, ordner, dateien, sw)) bereiche.add('fotos');
     } catch (err) {
         if (err.code === 'Passwort') warnung = liveFehlerText(err); else throw err;
     }
@@ -491,7 +518,7 @@ async function liveEinsatz(cfg, id) {
  * fremde herunterladen und mit Absender speichern. Gelöschte eigene Fotos werden auch im Speicher gelöscht.
  * Auf anderen iPads bleiben schon übernommene Fotos erhalten.
  */
-async function liveFotos(cfg, id, ordner, dateien) {
+async function liveFotos(cfg, id, ordner, dateien, sw = 'Einsatz') {
     const fotos = await DB.fotos(id);
     const hoch = (await DB.einst('liveFotoHoch')) || {};
     let hochNeu = false, neu = false, arbeit = 0;
@@ -510,6 +537,7 @@ async function liveFotos(cfg, id, ordner, dateien) {
             new Uint8Array(await f.bild.arrayBuffer()), key);
         if (daten.length > LIVE_MAX) continue;
         await s3Pruefe(await s3Anfrage(cfg, 'PUT', key, { body: daten, typ: 'application/octet-stream' }));
+        liveLog('hoch', `${sw}: Foto ${hoch[key] ? 'mit neuer Notiz ' : ''}hochgeladen (${liveKb(daten.length)})`, id);
         hoch[key] = sig; hochNeu = true;
     }
     // eigene, die hier gelöscht wurden, auch im Speicher löschen
@@ -517,6 +545,7 @@ async function liveFotos(cfg, id, ordner, dateien) {
         if (!key.startsWith(`${ordner}f/`)) continue;
         if (fotos.some((f) => !f.von && keyVon(f.id) === key)) continue;
         await s3Anfrage(cfg, 'DELETE', key).catch(() => {});
+        liveLog('info', `${sw}: gelöschtes Foto auch im Speicher gelöscht`, id);
         delete hoch[key]; hochNeu = true;
     }
     // fremde herunterladen (neu oder geändert)
@@ -538,6 +567,7 @@ async function liveFotos(cfg, id, ordner, dateien) {
             w: Math.max(1, Math.min(10000, Number(m.w) || 1)), h: Math.max(1, Math.min(10000, Number(m.h) || 1)),
             notiz: String(m.notiz || '').slice(0, 500), von: String(m.von || 'anderes iPad').slice(0, 40), liveKey: key, liveEtag: d.etag,
         });
+        liveLog('runter', `${sw}: Foto von ${String(m.von || 'anderes iPad').slice(0, 40)} ${da ? 'aktualisiert' : 'empfangen'} (${liveKb(bytes.length)})`, id);
         neu = true;
     }
     if (hochNeu) await DB.setzeEinst('liveFotoHoch', hoch);
@@ -591,12 +621,17 @@ function liveStatusHtml(id) {
     const staerke = quellen.find((q) => q.art === 'staerke');
     return `<div class="live-zeile ${s.ok === false ? 'fehler' : (s.ok ? 'ok' : '')}">
         <b>Live-Abgleich</b> ${s.ok === null ? 'verbindet …' : (s.ok ? `ok, zuletzt ${wann(s.zeit)} Uhr` : esc(s.text))}
+        ${(() => { const l = liveLogLesen().filter((x) => x.id === id || (x.art === 'fehler' && !x.id)).slice(0, 4); return l.length ? `<div class="mt">${liveLogHtml(l)}</div>` : ''; })()}
         <div class="klein-text">${ipads.length ? `Mit ${ipads.map((q) => `${esc(q.von)} (${wann(q.zeit)})`).join(', ')}` : 'Noch keine Daten von anderen iPads zu diesem Einsatz.'}${staerke ? ` · Stärkemeldung vom Adapter ${wann(staerke.zeit)}` : ''}</div></div>`;
 }
 
 function liveZeigeStatus() {
     const b = $('#live-box');
     if (b && aktuell) b.innerHTML = liveStatusHtml(aktuell.id);
+    const l = $('#l-log');
+    if (l) l.innerHTML = liveLogHtml(liveLogLesen().slice(0, 30));
+    const st = $('#l-status');
+    if (st && live.an && live.status.zeit) st.textContent = live.status.ok === false ? live.status.text : `Eingeschaltet. Zuletzt abgeglichen ${uhr(live.status.zeit)}:${z2(new Date(live.status.zeit).getSeconds())} Uhr.`;
 }
 
 /** Verbindungstest für die Einrichtung: schreiben, auflisten, lesen, löschen */

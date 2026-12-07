@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.14.0';
+const APP_VERSION = '1.15.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -1567,6 +1567,15 @@ const truppMinuten = (t, minuten) => t.minuten || minuten;
 const mmss = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const bar = (x) => { const n = parseFloat(String(x || '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
 
+// Personen im Trupp: Truppführer, Truppmann und (bei Dreiertrupps) Truppmann 2
+const AS_PERS = { tf: { lang: 'Truppführer', kurz: 'TF' }, tm: { lang: 'Truppmann', kurz: 'TM' }, tm2: { lang: 'Truppmann 2', kurz: 'TM2' } };
+const asWer = (t) => (t && (t.drei === true || (t.drei !== false && t.tm2)) ? ['tf', 'tm', 'tm2'] : ['tf', 'tm']);
+const asKurz = (wer) => AS_PERS[wer].kurz;
+/** Drücke einer Meldung als Text: „TF 250 / TM 240 / TM2 260 bar“ */
+const asDruckText = (t, d) => `${asWer(t).map((w) => `${asKurz(w)} ${(d && d[w]) || '–'}`).join(' / ')} bar`;
+const asHatDruck = (t, d) => asWer(t).some((w) => d && d[w]);
+const asZielKey = (w) => `ziel${w.charAt(0).toUpperCase()}${w.slice(1)}`;
+
 function normAs(x) {
     const a = x || {};
     return { minuten: a.minuten || 30, ueberwacher: a.ueberwacher || '', trupps: Array.isArray(a.trupps) ? a.trupps : [] };
@@ -1574,14 +1583,14 @@ function normAs(x) {
 
 /** Rückzugsdruck nach dem Grundsatz „Rückweg braucht doppelt so viel Luft wie der Hinweg“ (je Person, höchster Wert zählt) */
 function rueckzugsDruck(t) {
-    const werte = [[bar(t.tf0), bar(t.zielTf)], [bar(t.tm0), bar(t.zielTm)]]
+    const werte = asWer(t).map((w) => [bar(t[`${w}0`]), bar(t[asZielKey(w)])])
         .filter(([a, z]) => a !== null && z !== null && a >= z).map(([a, z]) => 2 * (a - z));
     return werte.length ? Math.max(...werte) : null;
 }
 function letzterDruck(t) {
-    const m = [...(t.meldungen || [])].reverse().find((x) => bar(x.tf) !== null || bar(x.tm) !== null);
+    const m = [...(t.meldungen || [])].reverse().find((x) => asWer(t).some((w) => bar(x[w]) !== null));
     if (!m) return null;
-    return Math.min(...[bar(m.tf), bar(m.tm)].filter((x) => x !== null));
+    return Math.min(...asWer(t).map((w) => bar(m[w])).filter((x) => x !== null));
 }
 
 /** Zustand eines Trupps: Text, Farbe und fällige Erinnerung */
@@ -1610,10 +1619,10 @@ function truppPruefung(t, minutenAlle, jetzt) {
     const rz = rueckzugsDruck(t);
     const rot = (text, marke) => hinweise.push({ stufe: 'rot', text, marke });
     const gelb = (text, marke) => hinweise.push({ stufe: 'gelb', text, marke });
-    for (const wer of ['tf', 'tm']) {
+    for (const wer of asWer(t)) {
         const reihe = druckReihe(t, wer);
         if (!reihe.length) continue;
-        const kurz = wer.toUpperCase();
+        const kurz = asKurz(wer);
         const p0 = reihe[0].bar, letzt = reihe[reihe.length - 1];
         // Ablesefehler: Druck darf nicht steigen
         for (let i = 1; i < reihe.length; i++) {
@@ -1633,9 +1642,13 @@ function truppPruefung(t, minutenAlle, jetzt) {
         if (rate && min >= 2 && rate > erwartet * AS_VERBRAUCH_FAKTOR) gelb(`${kurz}: hoher Luftverbrauch ${zahlDe(rate, 1)} bar/min (passend zur Einsatzzeit wären ≈ ${zahlDe(erwartet, 1)})`, `verbrauch-${wer}-${reihe.length}`);
         if (prognose !== null && prognose <= 5 && !t.rueckzug && letzt.bar > grenze) gelb(`${kurz}: erreicht in ca. ${Math.max(0, Math.round(prognose))} min ${rz !== null ? 'den Rückzugsdruck' : 'den Restdruckbereich'}`, `prognose-${wer}`);
     }
-    // Unterschied Truppführer / Truppmann bei derselben Meldung
-    const m = [...(t.meldungen || [])].reverse().find((x) => bar(x.tf) !== null && bar(x.tm) !== null);
-    if (m && Math.abs(bar(m.tf) - bar(m.tm)) >= 50) gelb(`Großer Unterschied TF/TM (${m.tf} / ${m.tm} bar) – Verbrauch des Trupps richtet sich nach dem Schwächeren`, `diff-${m.zeit}`);
+    // Unterschied zwischen den Trägern bei derselben Meldung
+    const m = [...(t.meldungen || [])].reverse().find((x) => asWer(t).filter((w) => bar(x[w]) !== null).length >= 2);
+    if (m) {
+        const da = asWer(t).filter((w) => bar(m[w]) !== null);
+        const ws = da.map((w) => bar(m[w]));
+        if (Math.max(...ws) - Math.min(...ws) >= 50) gelb(`Großer Unterschied ${da.map(asKurz).join('/')} (${da.map((w) => m[w]).join(' / ')} bar) – Verbrauch des Trupps richtet sich nach dem Schwächeren`, `diff-${m.zeit}`);
+    }
     // Zeit
     const gemeldetNach = (ms) => (t.meldungen || []).some((x) => x.zeit >= t.start + ms - 60000);
     if (lauf >= T) rot(`Erwartete Einsatzzeit (${minuten} min) erreicht – Trupp ansprechen`, 'ende');
@@ -1671,18 +1684,17 @@ const AS_ANFANG = ['300', '270', '200'];
 const AS_TAETIGKEIT = ['Menschenrettung', 'Brandbekämpfung', 'Erkundung', 'Absuchen', 'Belüftung', 'Bereitstellung', 'Technische Hilfe', 'Gefahrstoff'];
 const AS_ORT = ['EG', '1. OG', '2. OG', '3. OG', 'DG', 'Keller', 'Tiefgarage', 'Halle', 'Außen'];
 
-/** Auswahl der Drücke für Truppführer und Truppmann per Antippen. Ergebnis: {tf, tm} oder null (abgebrochen) */
-function druckDialog(titel, vorschlag, ohneErlaubt) {
+/** Auswahl der Drücke je Träger per Antippen. Ergebnis: {tf, tm[, tm2]} oder null (abgebrochen) */
+function druckDialog(titel, vorschlag, ohneErlaubt, wer = ['tf', 'tm']) {
     return new Promise((fertig) => {
         const alt = $('#druck-dlg'); if (alt) alt.remove();
-        const wahl = { tf: vorschlag && vorschlag.tf ? String(vorschlag.tf) : '', tm: vorschlag && vorschlag.tm ? String(vorschlag.tm) : '' };
+        const wahl = Object.fromEntries(wer.map((w) => [w, vorschlag && vorschlag[w] ? String(vorschlag[w]) : '']));
         const d = document.createElement('div');
         d.id = 'druck-dlg'; d.className = 'dlg-hg';
         const raster = (wer) => `<div class="druck-raster">${AS_DRUECKE.map((v) => `<button type="button" class="chip${wahl[wer] === String(v) ? ' an' : ''}" data-wer="${wer}" data-bar="${v}">${v}</button>`).join('')}</div>`;
         d.innerHTML = `<div class="dlg" role="dialog" aria-label="${esc(titel)}">
             <div class="dlg-kopf"><h2>${esc(titel)}</h2><button class="knopf zweit klein" data-d="ab">Abbrechen</button></div>
-            <h3>Truppführer (bar) <input class="druck-hand" data-hand="tf" inputmode="numeric" placeholder="eintippen" value="${esc(wahl.tf)}"></h3>${raster('tf')}
-            <h3 class="mt">Truppmann (bar) <input class="druck-hand" data-hand="tm" inputmode="numeric" placeholder="eintippen" value="${esc(wahl.tm)}"> <button type="button" class="chip klein" data-d="gleich">wie TF</button></h3>${raster('tm')}
+            ${wer.map((w, i) => `<h3${i ? ' class="mt"' : ''}>${AS_PERS[w].lang} (bar) <input class="druck-hand" data-hand="${w}" inputmode="numeric" placeholder="eintippen" value="${esc(wahl[w])}">${i ? ` <button type="button" class="chip klein" data-gleich="${w}">wie TF</button>` : ''}</h3>${raster(w)}`).join('')}
             <div class="reihe mt"><button class="knopf" data-d="ok">Übernehmen</button>${ohneErlaubt ? '<button class="knopf zweit" data-d="ohne">Ohne Druck</button>' : ''}</div>
         </div>`;
         document.body.appendChild(d);
@@ -1702,12 +1714,12 @@ function druckDialog(titel, vorschlag, ohneErlaubt) {
             const b = ev.target.closest('button');
             if (!b) return;
             if (b.dataset.wer) { wahl[b.dataset.wer] = wahl[b.dataset.wer] === b.dataset.bar ? '' : b.dataset.bar; zeige(); return; }
-            if (b.dataset.d === 'gleich') { wahl.tm = wahl.tf; zeige(); return; }
+            if (b.dataset.gleich) { wahl[b.dataset.gleich] = wahl.tf; zeige(); return; }
             if (b.dataset.d === 'ab') { d.remove(); fertig(null); return; }
-            if (b.dataset.d === 'ohne') { d.remove(); fertig({ tf: '', tm: '' }); return; }
+            if (b.dataset.d === 'ohne') { d.remove(); fertig(Object.fromEntries(wer.map((w) => [w, '']))); return; }
             if (b.dataset.d === 'ok') {
-                if (!wahl.tf && !wahl.tm && !ohneErlaubt) { toast('Druck antippen oder eintippen'); return; }
-                if ([wahl.tf, wahl.tm].some((v) => v && (Number(v) < 0 || Number(v) > 350))) { toast('Druck zwischen 0 und 350 bar'); return; }
+                if (!wer.some((w) => wahl[w]) && !ohneErlaubt) { toast('Druck antippen oder eintippen'); return; }
+                if (wer.some((w) => wahl[w] && (Number(wahl[w]) < 0 || Number(wahl[w]) > 350))) { toast('Druck zwischen 0 und 350 bar'); return; }
                 d.remove(); fertig({ ...wahl });
             }
         });
@@ -1734,10 +1746,10 @@ async function asTab(e, el) {
         as = normAs(aktuell.atemschutz);
         zeichne();
     };
-    const personen = (t) => [t.tf && `TF ${t.tf}`, t.tm && `TM ${t.tm}`].filter((y) => y).join(', ');
+    const personen = (t) => asWer(t).filter((w) => t[w]).map((w) => `${asKurz(w)} ${t[w]}`).join(', ');
     const fahrzeuge = () => [...new Set([...(aktuell.kraefte || []).map((k) => k.name), ...aaoListe((aktuell.alarm || {}).aao)])];
     const auftragText = (t) => [t.taetigkeit, t.ort, t.frei].filter((y) => y).join(' · ');
-    const imEinsatz = () => new Set(as.trupps.filter((t) => !t.ende).flatMap((t) => [t.tf, t.tm]).filter((y) => y));
+    const imEinsatz = () => new Set(as.trupps.filter((t) => !t.ende).flatMap((t) => asWer(t).map((w) => t[w])).filter((y) => y));
 
     const chipsWahl = (feld, liste, wert, id, klein, frei) => [...liste, ...(wert && !liste.includes(wert) && frei ? [wert] : [])].map((v) => `<button type="button" class="chip${klein ? ' klein' : ''}${wert === v ? ' an' : ''}" data-setze="${feld}" data-wert="${esc(v)}" data-id="${esc(id)}">${esc(v)}</button>`).join('')
         + (frei ? `<button type="button" class="chip${klein ? ' klein' : ''}" data-frei="${feld}" data-id="${esc(id)}">${esc(frei)}</button>` : '');
@@ -1745,18 +1757,20 @@ async function asTab(e, el) {
     function vorbereitungHtml(t) {
         const belegt = imEinsatz();
         const namen = (feld) => {
-            const andere = feld === 'tf' ? t.tm : t.tf;
-            return `${agt.map((n) => `<button type="button" class="chip${t[feld] === n ? ' an' : ''}${n === andere || (belegt.has(n) && t[feld] !== n) ? ' aus' : ''}" data-setze="${feld}" data-wert="${esc(n)}" data-id="${esc(t.id)}">${esc(n)}</button>`).join('')}
+            const andere = asWer(t).filter((w) => w !== feld).map((w) => t[w]);
+            return `${agt.map((n) => `<button type="button" class="chip${t[feld] === n ? ' an' : ''}${andere.includes(n) || (belegt.has(n) && t[feld] !== n) ? ' aus' : ''}" data-setze="${feld}" data-wert="${esc(n)}" data-id="${esc(t.id)}">${esc(n)}</button>`).join('')}
                 <button type="button" class="chip" data-frei="${feld}" data-id="${esc(t.id)}">${t[feld] && !agt.includes(t[feld]) ? esc(t[feld]) : 'Name …'}</button>`;
         };
         const fz = fahrzeuge();
         return `<div class="as-wahl mt">
             <div><span>Truppführer</span><div class="chips">${namen('tf')}</div></div>
             <div><span>Truppmann</span><div class="chips">${namen('tm')}</div></div>
+            ${asWer(t).includes('tm2') ? `<div><span>Truppmann 2</span><div class="chips">${namen('tm2')}<button type="button" class="chip klein" data-drei="aus" data-id="${esc(t.id)}">3. Träger entfernen</button></div></div>`
+        : `<div><span>Dreiertrupp</span><div class="chips"><button type="button" class="chip" data-drei="an" data-id="${esc(t.id)}">+ 3. Atemschutzgeräteträger</button></div></div>`}
             ${agt.length ? '' : '<p class="klein-text">Tipp: Namen der Atemschutzgeräteträger unter Einrichtung hinterlegen – dann nur noch antippen.</p>'}
             <div><span>Einsatzzeit dieses Trupps</span><div class="chips">${[...AS_TRUPPZEITEN, ...(AS_TRUPPZEITEN.includes(truppMinuten(t, as.minuten)) ? [] : [truppMinuten(t, as.minuten)])].map((m) => `<button type="button" class="chip klein${truppMinuten(t, as.minuten) === m ? ' an' : ''}" data-tminuten="${m}" data-id="${esc(t.id)}">${m} min</button>`).join('')}<button type="button" class="chip klein" data-tminuten-frei="${esc(t.id)}">andere …</button></div></div>
             <div><span>Anfangsdruck TF</span><div class="chips">${chipsWahl('tf0', AS_ANFANG, t.tf0, t.id)}<button type="button" class="chip${t.tf0 && !AS_ANFANG.includes(t.tf0) ? ' an' : ''}" data-anfang="tf0" data-id="${esc(t.id)}">${t.tf0 && !AS_ANFANG.includes(t.tf0) ? `${esc(t.tf0)} bar` : 'anderer'}</button></div></div>
-            <div><span>Anfangsdruck TM</span><div class="chips">${chipsWahl('tm0', AS_ANFANG, t.tm0, t.id)}<button type="button" class="chip${t.tm0 && !AS_ANFANG.includes(t.tm0) ? ' an' : ''}" data-anfang="tm0" data-id="${esc(t.id)}">${t.tm0 && !AS_ANFANG.includes(t.tm0) ? `${esc(t.tm0)} bar` : 'anderer'}</button></div></div>
+            ${asWer(t).filter((w) => w !== 'tf').map((w) => `<div><span>Anfangsdruck ${asKurz(w)}</span><div class="chips">${chipsWahl(`${w}0`, AS_ANFANG, t[`${w}0`], t.id)}<button type="button" class="chip${t[`${w}0`] && !AS_ANFANG.includes(t[`${w}0`]) ? ' an' : ''}" data-anfang="${w}0" data-id="${esc(t.id)}">${t[`${w}0`] && !AS_ANFANG.includes(t[`${w}0`]) ? `${esc(t[`${w}0`])} bar` : 'anderer'}</button></div></div>`).join('')}
             <div><span>Fahrzeug</span><div class="chips">${chipsWahl('fz', fz, t.fz, t.id, true, '+ anderes …')}</div></div>
             <div><span>Auftrag</span><div class="chips">${chipsWahl('taetigkeit', AS_TAETIGKEIT, t.taetigkeit, t.id, true, '+ eigener …')}</div></div>
             <div><span>Wo</span><div class="chips">${chipsWahl('ort', AS_ORT, t.ort, t.id, true, '+ eigener …')}<button type="button" class="chip klein" data-frei="frei" data-id="${esc(t.id)}">${t.frei ? esc(t.frei) : 'Zusatz …'}</button></div></div>
@@ -1767,7 +1781,7 @@ async function asTab(e, el) {
     const hinweiseHtml = (z) => {
         const weitere = (z.hinweise || []).filter((h) => h.text !== z.text);
         const w = z.werte || {};
-        const verbrauch = ['tf', 'tm'].filter((k) => w[k] && w[k].rate).map((k) => `${k.toUpperCase()} ${w[k].letzt} bar · ${zahlDe(w[k].rate, 1)} bar/min${w[k].prognose !== null && w[k].prognose < 60 ? ` · Grenze in ca. ${Math.max(0, Math.round(w[k].prognose))} min` : ''}`);
+        const verbrauch = ['tf', 'tm', 'tm2'].filter((k) => w[k] && w[k].rate).map((k) => `${asKurz(k)} ${w[k].letzt} bar · ${zahlDe(w[k].rate, 1)} bar/min${w[k].prognose !== null && w[k].prognose < 60 ? ` · Grenze in ca. ${Math.max(0, Math.round(w[k].prognose))} min` : ''}`);
         return `${weitere.map((h) => `<div class="as-hinweis ${h.stufe}">${esc(h.text)}</div>`).join('')}${verbrauch.length ? `<div class="klein-text">${esc(verbrauch.join('   |   '))}</div>` : ''}`;
     };
 
@@ -1797,10 +1811,10 @@ async function asTab(e, el) {
                 <button class="knopf zweit klein" data-as="bearbeiten">${bearbeiten.has(t.id) ? 'Fertig' : 'Bearbeiten'}</button>
             </div>` : ''}
             ${t.geraet === 'CSA' && t.start && !t.ende ? '<div class="warnung mt">CSA: Luft für Rückweg UND Dekontamination einplanen. Dekonplatz und Dekontrupp vor dem Rückzug bereit?</div>' : ''}
-            ${t.start ? `<div class="klein-text mt">${esc(personen(t))}${t.tf0 || t.tm0 ? ` · Anfangsdruck ${esc(t.tf0 || '–')} / ${esc(t.tm0 || '–')} bar` : ''}${rz !== null ? ` · <b>Rückzug spätestens bei ${rz} bar</b>` : ''}</div>
+            ${t.start ? `<div class="klein-text mt">${esc(personen(t))}${asWer(t).some((w) => t[`${w}0`]) ? ` · Anfangsdruck ${esc(asWer(t).map((w) => t[`${w}0`] || '–').join(' / '))} bar` : ''}${rz !== null ? ` · <b>Rückzug spätestens bei ${rz} bar</b>` : ''}</div>
             <table class="tab mt"><tbody>
                 <tr><td>${uhr(t.start)}</td><td>Angeschlossen</td></tr>
-                ${(t.meldungen || []).map((m) => `<tr><td>${uhr(m.zeit)}</td><td>${esc(m.text || 'Druck')}${bar(m.tf) !== null || bar(m.tm) !== null ? `: TF ${esc(m.tf || '–')} / TM ${esc(m.tm || '–')} bar` : ''}</td></tr>`).join('')}
+                ${(t.meldungen || []).map((m) => `<tr><td>${uhr(m.zeit)}</td><td>${esc(m.text || 'Druck')}${asHatDruck(t, m) ? `: ${esc(asDruckText(t, m))}` : ''}</td></tr>`).join('')}
                 ${t.ende ? `<tr><td>${uhr(t.ende)}</td><td>Atemschutz abgelegt (${mmss(t.ende - t.start)} min)</td></tr>` : ''}
             </tbody></table>` : ''}
         </section>`;
@@ -1831,7 +1845,7 @@ async function asTab(e, el) {
             </section>
             ${as.trupps.map(truppHtml).join('')}
             ${nachweis.length ? `<section class="karte-box mt"><h3>Atemschutznachweis</h3><table class="tab"><thead><tr><th>Name</th><th>Trupp</th><th>Datum</th><th>Dauer</th></tr></thead><tbody>
-                ${nachweis.flatMap((t) => [t.tf, t.tm].filter((p) => p).map((p) => `<tr><td>${esc(p)}</td><td>${esc(t.name)}</td><td>${datum(t.start)} ${uhr(t.start)}</td><td>${mmss(t.ende - t.start)} min</td></tr>`)).join('')}
+                ${nachweis.flatMap((t) => asWer(t).map((w) => t[w]).filter((p) => p).map((p) => `<tr><td>${esc(p)}</td><td>${esc(t.name)}</td><td>${datum(t.start)} ${uhr(t.start)}</td><td>${mmss(t.ende - t.start)} min</td></tr>`)).join('')}
             </tbody></table></section>` : ''}`;
         $('#haupt').scrollTop = y;
     }
@@ -1869,7 +1883,7 @@ async function asTab(e, el) {
     };
     const setzeFeld = (id, feld, wert) => speichere((a) => {
         const y = trupp(a, id); if (!y) return;
-        y[feld] = y[feld] === wert && !['tf0', 'tm0'].includes(feld) ? '' : wert;
+        y[feld] = y[feld] === wert && !['tf0', 'tm0', 'tm20'].includes(feld) ? '' : wert;
         if (feld === 'fz') y.ruf = y.fz ? `${y.name} ${y.fz}` : '';
         y.auftrag = [y.taetigkeit, y.ort, y.frei].filter((v) => v).join(' · ');
     });
@@ -1892,6 +1906,13 @@ async function asTab(e, el) {
         if (b.dataset.tminutenFrei) { const id = b.dataset.tminutenFrei; const m = minFrage(truppMinuten(trupp(as, id), as.minuten)); if (m) await speichere((a) => { trupp(a, id).minuten = m; }); return; }
         if (b.hasAttribute('data-standard')) { await speichere((a) => ['Angriffstrupp', 'Wassertrupp', 'Sicherheitstrupp'].forEach((n) => neuerTrupp(a, n))); return; }
         if (b.dataset.setze) { await setzeFeld(b.dataset.id, b.dataset.setze, b.dataset.wert); return; }
+        if (b.dataset.drei) {
+            const an = b.dataset.drei === 'an';
+            const t = trupp(as, b.dataset.id);
+            if (!an && t.start && (t.meldungen || []).some((m) => m.tm2) && !confirm('Dritten Träger entfernen? Seine Druckwerte bleiben im Protokoll, werden aber nicht mehr angezeigt.')) return;
+            await speichere((a) => { const y = trupp(a, b.dataset.id); y.drei = an; if (an) { if (!y.tm20) y.tm20 = y.tm0 || '300'; } else { y.tm2 = ''; y.tm20 = ''; } });
+            return;
+        }
         if (b.hasAttribute('data-aspdf')) {
             b.disabled = true; b.textContent = 'PDF wird erstellt …';
             try { asPdf = await erstelleAsPdf(await DB.hole(aktuell.id)); toast(`Fertig: ${asPdf.name}`); } catch (err) { console.error(err); alert(`PDF konnte nicht erstellt werden: ${err.message}`); }
@@ -1922,22 +1943,25 @@ async function asTab(e, el) {
         if (b.dataset.tminuten) { const m = Number(b.dataset.tminuten); await speichere((a) => { trupp(a, b.dataset.id).minuten = m; }); return; }
         if (b.dataset.frei) {
             const t = trupp(as, b.dataset.id), f = b.dataset.frei;
-            const frage = { frei: 'Zusatz zum Auftrag (z. B. Raum, Treppenraum B):', tf: 'Name Truppführer:', tm: 'Name Truppmann:', fz: 'Fahrzeug:', taetigkeit: 'Auftrag:', ort: 'Wo (z. B. 4. OG, Dachboden):' }[f] || 'Eigener Eintrag:';
-            const n = prompt(frage, f === 'frei' || f === 'tf' || f === 'tm' ? (t[f] || '') : '');
+            const frage = { frei: 'Zusatz zum Auftrag (z. B. Raum, Treppenraum B):', tf: 'Name Truppführer:', tm: 'Name Truppmann:', tm2: 'Name Truppmann 2:', fz: 'Fahrzeug:', taetigkeit: 'Auftrag:', ort: 'Wo (z. B. 4. OG, Dachboden):' }[f] || 'Eigener Eintrag:';
+            const n = prompt(frage, ['frei', 'tf', 'tm', 'tm2'].includes(f) ? (t[f] || '') : '');
             if (n !== null) await setzeFeld(t.id, f, n.trim().slice(0, 60));
             return;
         }
         if (b.dataset.anfang) {
-            const r = await druckDialog('Anfangsdruck', { tf: trupp(as, b.dataset.id).tf0, tm: trupp(as, b.dataset.id).tm0 });
-            if (r) await speichere((a) => { const y = trupp(a, b.dataset.id); if (r.tf) y.tf0 = r.tf; if (r.tm) y.tm0 = r.tm; });
+            const t = trupp(as, b.dataset.id);
+            const r = await druckDialog('Anfangsdruck', Object.fromEntries(asWer(t).map((w) => [w, t[`${w}0`]])), false, asWer(t));
+            if (r) await speichere((a) => { const y = trupp(a, b.dataset.id); for (const w of asWer(t)) if (r[w]) y[`${w}0`] = r[w]; });
             return;
         }
         const sec = b.closest('[data-trupp]');
         if (!sec || !b.dataset.as) return;
         const id = sec.dataset.trupp;
         const t = trupp(as, id);
-        const letzte = [...(t.meldungen || [])].reverse().find((m) => m.tf || m.tm) || { tf: t.tf0, tm: t.tm0 };
-        const mit = (d) => (d.tf || d.tm ? ` (TF ${d.tf || '–'} / TM ${d.tm || '–'} bar)` : '');
+        const wer = asWer(t);
+        const letzte = [...(t.meldungen || [])].reverse().find((m) => wer.some((w) => m[w])) || Object.fromEntries(wer.map((w) => [w, t[`${w}0`]]));
+        const mit = (d) => (asHatDruck(t, d) ? ` (${asDruckText(t, d)})` : '');
+        const dd = (titel, ohne) => druckDialog(titel, letzte, ohne, wer);
         const jetzt = Date.now();
         switch (b.dataset.as) {
             case 'bearbeiten':
@@ -1945,38 +1969,38 @@ async function asTab(e, el) {
                 zeichne();
                 break;
             case 'start':
-                if (!t.tf && !t.tm && !confirm('Noch keine Namen ausgewählt. Trotzdem starten?')) return;
-                await speichere((a) => { trupp(a, id).start = jetzt; }, `${t.name} angeschlossen${mit({ tf: t.tf0, tm: t.tm0 })}${t.auftrag ? ` – ${t.auftrag}` : ''}`);
+                if (!wer.some((w) => t[w]) && !confirm('Noch keine Namen ausgewählt. Trotzdem starten?')) return;
+                await speichere((a) => { trupp(a, id).start = jetzt; }, `${t.name} angeschlossen${mit(Object.fromEntries(wer.map((w) => [w, t[`${w}0`]])))}${t.auftrag ? ` – ${t.auftrag}` : ''}`);
                 break;
             case 'druck': {
-                const d = await druckDialog(`${t.name}: Druck melden`, letzte);
+                const d = await dd(`${t.name}: Druck melden`);
                 if (!d) return;
                 await speichere((a) => { trupp(a, id).meldungen.push({ zeit: Date.now(), ...d, text: 'Druck' }); }, `${t.name} Druck${mit(d)}`);
                 break;
             }
             case 'ziel': {
-                const d = await druckDialog(`${t.name}: am Einsatzziel`, letzte, true);
+                const d = await dd(`${t.name}: am Einsatzziel`, true);
                 if (!d) return;
-                await speichere((a) => { const y = trupp(a, id); y.ziel = Date.now(); y.zielTf = d.tf; y.zielTm = d.tm; y.meldungen.push({ zeit: Date.now(), ...d, text: 'Am Einsatzziel' }); }, `${t.name} am Einsatzziel${mit(d)}`);
+                await speichere((a) => { const y = trupp(a, id); y.ziel = Date.now(); for (const w of wer) y[asZielKey(w)] = d[w]; y.meldungen.push({ zeit: Date.now(), ...d, text: 'Am Einsatzziel' }); }, `${t.name} am Einsatzziel${mit(d)}`);
                 break;
             }
             case 'rueckzug': {
-                const d = await druckDialog(`${t.name}: Rückzug`, letzte, true);
+                const d = await dd(`${t.name}: Rückzug`, true);
                 if (!d) return;
                 await speichere((a) => { const y = trupp(a, id); y.rueckzug = Date.now(); y.meldungen.push({ zeit: Date.now(), ...d, text: 'Rückzug angetreten' }); }, `${t.name} Rückzug${mit(d)}`);
                 break;
             }
             case 'dekon': {
-                const d = await druckDialog(`${t.name}: Dekontamination begonnen`, letzte, true);
+                const d = await dd(`${t.name}: Dekontamination begonnen`, true);
                 if (!d) return;
                 await speichere((a) => { const y = trupp(a, id); y.dekon = Date.now(); y.meldungen.push({ zeit: Date.now(), ...d, text: 'Dekontamination begonnen' }); }, `${t.name} Dekontamination begonnen${mit(d)}`);
                 break;
             }
             case 'ende': {
-                const d = await druckDialog(`${t.name}: Atemschutz abgelegt – Enddruck`, letzte, true);
+                const d = await dd(`${t.name}: Atemschutz abgelegt – Enddruck`, true);
                 if (!d) return;
                 const ende = Date.now();
-                await speichere((a) => { const y = trupp(a, id); y.ende = ende; if (d.tf || d.tm) y.meldungen.push({ zeit: ende, ...d, text: 'Enddruck' }); }, `${t.name} Atemschutz abgelegt nach ${mmss(ende - t.start)} min${mit(d)}`);
+                await speichere((a) => { const y = trupp(a, id); y.ende = ende; if (asHatDruck(t, d)) y.meldungen.push({ zeit: ende, ...d, text: 'Enddruck' }); }, `${t.name} Atemschutz abgelegt nach ${mmss(ende - t.start)} min${mit(d)}`);
                 break;
             }
             case 'weg':
@@ -2038,24 +2062,25 @@ async function erstelleAsPdf(e) {
     text([`${datum(e.angelegt)} ${uhr(e.angelegt)} Uhr`, a.enr ? `ENR ${a.enr}` : '', [a.so || a.obj, a.adr].filter((x) => x).join(', ')].filter((x) => x).join(' · '), 10, false, [60, 60, 60]);
     text(`Atemschutzüberwachung durch: ${as.ueberwacher || '______________________'}`, 10);
     y += 2;
-    const trupps = as.trupps.filter((t) => t.start || t.tf || t.tm);
+    const trupps = as.trupps.filter((t) => t.start || asWer(t).some((w) => t[w]));
     if (!trupps.length) text('Keine Trupps erfasst.', 10);
     for (const t of trupps) {
         platz(40);
         text(`${t.name}${t.ruf ? `  (${t.ruf})` : ''}`, 12, true, [150, 0, 0]);
         const rz = rueckzugsDruck(t);
         text([`Gerät: ${AS_GERAETE[t.geraet || 'PA'].name}, erwartete Einsatzzeit ${truppMinuten(t, as.minuten)} min`,
-            `Truppführer: ${t.tf || '–'} (${t.tf0 || '–'} bar) · Truppmann: ${t.tm || '–'} (${t.tm0 || '–'} bar)`,
+            asWer(t).map((w) => `${AS_PERS[w].lang}: ${t[w] || '–'} (${t[`${w}0`] || '–'} bar)`).join(' · '),
             t.auftrag ? `Auftrag: ${t.auftrag}` : '',
             rz !== null ? `Rückzugsdruck (doppelte Luft des Hinwegs): ${rz} bar` : '',
             t.start && t.ende ? `Dauer unter Atemschutz: ${mmss(t.ende - t.start)} min` : (t.start ? 'Nicht beendet' : 'Nicht angeschlossen')].filter((x) => x).join('\n'), 10);
         const zeilen = [];
-        if (t.start) zeilen.push([uhr(t.start), 'Angeschlossen', t.tf0 || '', t.tm0 || '']);
-        for (const m of t.meldungen || []) zeilen.push([uhr(m.zeit), m.text || 'Druck', m.tf || '', m.tm || '']);
-        if (t.ende) zeilen.push([uhr(t.ende), 'Atemschutz abgelegt', '', '']);
-        if (zeilen.length) tabelle([{ l: 'Uhrzeit', w: 1 }, { l: 'Ereignis', w: 3 }, { l: 'TF (bar)', w: 1 }, { l: 'TM (bar)', w: 1 }], zeilen);
+        const wer = asWer(t);
+        if (t.start) zeilen.push([uhr(t.start), 'Angeschlossen', ...wer.map((w) => t[`${w}0`] || '')]);
+        for (const m of t.meldungen || []) zeilen.push([uhr(m.zeit), m.text || 'Druck', ...wer.map((w) => m[w] || '')]);
+        if (t.ende) zeilen.push([uhr(t.ende), 'Atemschutz abgelegt', ...wer.map(() => '')]);
+        if (zeilen.length) tabelle([{ l: 'Uhrzeit', w: 1 }, { l: 'Ereignis', w: wer.length === 3 ? 2.6 : 3 }, ...wer.map((w) => ({ l: `${asKurz(w)} (bar)`, w: 1 }))], zeilen);
     }
-    const nw = as.trupps.filter((t) => t.start && t.ende).flatMap((t) => [t.tf, t.tm].filter((p) => p).map((p) => [p, t.name, AS_GERAETE[t.geraet || 'PA'].name, `${datum(t.start)} ${uhr(t.start)}`, `${mmss(t.ende - t.start)} min`]));
+    const nw = as.trupps.filter((t) => t.start && t.ende).flatMap((t) => asWer(t).map((w) => t[w]).filter((p) => p).map((p) => [p, t.name, AS_GERAETE[t.geraet || 'PA'].name, `${datum(t.start)} ${uhr(t.start)}`, `${mmss(t.ende - t.start)} min`]));
     if (nw.length) {
         platz(20);
         text('Atemschutznachweis', 12, true, [150, 0, 0]);
@@ -2624,9 +2649,9 @@ function fuehreZusammen(ziel, q, von) {
         for (const t of q.atemschutz.trupps) {
             const y = za.trupps.find((x) => x.id === t.id);
             if (!y) { za.trupps.push(t); zahl.vorgang++; continue; }
-            for (const k of ['start', 'ziel', 'zielTf', 'zielTm', 'rueckzug', 'dekon', 'ende', 'tf', 'tm', 'tf0', 'tm0', 'ruf', 'auftrag', 'fz', 'taetigkeit', 'ort', 'frei', 'geraet', 'minuten']) if (!y[k] && t[k]) y[k] = t[k];
-            const sch = new Set((y.meldungen || []).map((m) => `${m.zeit}|${m.tf}|${m.tm}`));
-            for (const m of t.meldungen || []) if (!sch.has(`${m.zeit}|${m.tf}|${m.tm}`)) { y.meldungen = [...(y.meldungen || []), m]; }
+            for (const k of ['start', 'ziel', 'zielTf', 'zielTm', 'zielTm2', 'rueckzug', 'dekon', 'ende', 'tf', 'tm', 'tm2', 'drei', 'tf0', 'tm0', 'tm20', 'ruf', 'auftrag', 'fz', 'taetigkeit', 'ort', 'frei', 'geraet', 'minuten']) if (!y[k] && t[k]) y[k] = t[k];
+            const sch = new Set((y.meldungen || []).map((m) => `${m.zeit}|${m.tf}|${m.tm}|${m.tm2 || ''}`));
+            for (const m of t.meldungen || []) if (!sch.has(`${m.zeit}|${m.tf}|${m.tm}|${m.tm2 || ''}`)) { y.meldungen = [...(y.meldungen || []), m]; }
             y.meldungen = (y.meldungen || []).sort((p, r) => p.zeit - r.zeit);
         }
         if (!za.ueberwacher && q.atemschutz.ueberwacher) za.ueberwacher = q.atemschutz.ueberwacher;
@@ -3202,16 +3227,16 @@ async function erstellePdf(e) {
         for (const t of asP.trupps.filter((x) => x.start)) {
             const rz = rueckzugsDruck(t);
             const zeilen = [
-                [t.tf && `TF ${t.tf}${t.tf0 ? ` (${t.tf0} bar)` : ''}`, t.tm && `TM ${t.tm}${t.tm0 ? ` (${t.tm0} bar)` : ''}`].filter((x) => x).join(', '),
+                asWer(t).filter((w) => t[w]).map((w) => `${asKurz(w)} ${t[w]}${t[`${w}0`] ? ` (${t[`${w}0`]} bar)` : ''}`).join(', '),
                 t.auftrag ? `Auftrag: ${t.auftrag}` : '',
                 `${uhr(t.start)} angeschlossen`,
-                ...(t.meldungen || []).map((m) => `${uhr(m.zeit)} ${m.text || 'Druck'}${m.tf || m.tm ? `: TF ${m.tf || '–'} / TM ${m.tm || '–'} bar` : ''}`),
+                ...(t.meldungen || []).map((m) => `${uhr(m.zeit)} ${m.text || 'Druck'}${asHatDruck(t, m) ? `: ${asDruckText(t, m)}` : ''}`),
                 rz !== null ? `Rückzugsdruck ${rz} bar` : '',
                 t.ende ? `${uhr(t.ende)} Atemschutz abgelegt – Dauer ${mmss(t.ende - t.start)} min` : 'nicht beendet',
             ].filter((x) => x);
             zeile(`${t.name}${t.ruf ? `\n${t.ruf}` : ''}`, [`${AS_GERAETE[t.geraet || 'PA'].name}, erwartete Einsatzzeit ${truppMinuten(t, asP.minuten)} min`, ...zeilen].join('\n'));
         }
-        const nw = asP.trupps.filter((t) => t.start && t.ende).flatMap((t) => [t.tf, t.tm].filter((p) => p).map((p) => `${p}: ${datum(t.start)}, ${mmss(t.ende - t.start)} min (${t.name})`));
+        const nw = asP.trupps.filter((t) => t.start && t.ende).flatMap((t) => asWer(t).map((w) => t[w]).filter((p) => p).map((p) => `${p}: ${datum(t.start)}, ${mmss(t.ende - t.start)} min (${t.name})`));
         if (nw.length) zeile('Atemschutznachweis', nw.join('\n'));
     }
     const fotos = (await DB.fotos(e.id)).sort((p, q) => p.zeit - q.zeit);
@@ -3455,6 +3480,10 @@ async function zeigeEinrichtung() {
             </div>
             <div class="reihe mt"><button class="knopf" id="l-speichern">Speichern</button><button class="knopf zweit" id="l-test">Verbindung testen</button></div>
             <p class="klein-text" id="l-status">${live.an ? (live.status.ok === false ? esc(live.status.text) : 'Eingeschaltet.') : 'Ausgeschaltet.'}</p>
+            <h3 class="mt">Letzte Übertragungen auf diesem iPad</h3>
+            <p class="klein-text">↑ hochgeladen, ↓ empfangen, ! Fehler. Aktualisiert sich von selbst.</p>
+            <div id="l-log">${liveLogHtml(liveLogLesen().slice(0, 30))}</div>
+            <div class="reihe"><button class="knopf zweit klein" id="l-log-leeren">Liste leeren</button></div>
         </section>
         <section class="karte-box">
             <h2>Vorlage Arbeitsblatt (zum Zeichnen)</h2>
@@ -3532,6 +3561,7 @@ async function zeigeEinrichtung() {
     };
     $('#l-an').onclick = async () => { liveAn = !liveAn; $('#l-an').classList.toggle('an', liveAn); await liveSpeichern(); };
     $('#l-speichern').onclick = liveSpeichern;
+    $('#l-log-leeren').onclick = () => { try { localStorage.removeItem(LIVE_LOG_KEY); } catch (err) { /* egal */ } liveZeigeStatus(); $('#l-log').innerHTML = liveLogHtml([]); };
     $('#l-test').onclick = async () => {
         const c = liveFelderLesen();
         const fehlt = liveFehltWas(c);

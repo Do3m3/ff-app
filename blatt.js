@@ -298,7 +298,7 @@ const EP = [
 /** Anzahl Atemschutzgeräteträger, die laut Atemschutzüberwachung angeschlossen waren */
 function agtAnzahl(e) {
     const t = ((e.atemschutz && e.atemschutz.trupps) || []).filter((x) => x.start);
-    return t.reduce((n, x) => n + ([x.tf, x.tm].filter((p) => p && String(p).trim()).length || 2), 0);
+    return t.reduce((n, x) => n + ([x.tf, x.tm, x.tm2].filter((p) => p && String(p).trim()).length || (x.drei ? 3 : 2)), 0);
 }
 
 /*
