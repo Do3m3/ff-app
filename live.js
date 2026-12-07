@@ -14,6 +14,7 @@ const LIVE_RUNDEN = 200000;
 const LIVE_TAKT = 4000;
 const LIVE_STUNDEN = 12;
 const LIVE_MAX = 4 * 1024 * 1024;
+const LIVE_FOTOS_JE_RUNDE = 3; // je Runde höchstens so viele Fotos hoch- bzw. herunterladen (Mobilfunk)
 
 const live = {
     an: false, cfg: null, geraet: '', schluessel: null, timer: null, laeuft: false, nochmal: false, anstoss: null,
@@ -141,7 +142,26 @@ async function liveEntpacke(bytes, key) {
         roh = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(4, 16), additionalData: liveText.encode(key) }, live.schluessel.aes, bytes.slice(16)));
     } catch (err) { throw new LiveFehler('Passwort', 0); }
     if (bytes[3] === 1) roh = await liveStrom(roh, 'deflate', false);
+    if (bytes[3] === 2) {
+        const n = new DataView(roh.buffer, roh.byteOffset, 4).getUint32(0);
+        if (n > roh.length - 4) throw new LiveFehler('Format', 0);
+        const meta = JSON.parse(new TextDecoder().decode(roh.subarray(4, 4 + n)));
+        return { ...meta, daten: roh.slice(4 + n) };
+    }
     return JSON.parse(new TextDecoder().decode(roh));
+}
+
+/** Foto: Kopf als JSON, das Bild unverändert dahinter (JPEG lässt sich nicht weiter packen) */
+async function liveVerpackeFoto(meta, bild, key) {
+    const kopf = liveText.encode(JSON.stringify(meta));
+    const roh = new Uint8Array(4 + kopf.length + bild.length);
+    new DataView(roh.buffer).setUint32(0, kopf.length);
+    roh.set(kopf, 4); roh.set(bild, 4 + kopf.length);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: liveText.encode(key) }, live.schluessel.aes, roh));
+    const aus = new Uint8Array(16 + ct.length);
+    aus.set(liveText.encode('FL1'), 0); aus[3] = 2; aus.set(iv, 4); aus.set(ct, 16);
+    return aus;
 }
 
 // ---------- Was wird abgeglichen ----------
@@ -401,7 +421,7 @@ async function liveEinsatz(cfg, id) {
     let warnung = '';
     const quellen = live.quellen.get(id) || new Map();
     for (const d of dateien) {
-        if (d.key === eigen || !d.key.endsWith('.bin')) continue;
+        if (d.key === eigen || !d.key.endsWith('.bin') || d.key.startsWith(`${ordner}f/`)) continue;
         if (live.gesehen.get(d.key) === d.etag) continue;
         try {
             const r = await s3Pruefe(await s3Anfrage(cfg, 'GET', d.key));
@@ -456,14 +476,78 @@ async function liveEinsatz(cfg, id) {
             live.hochgeladen.set(id, pruef);
         }
     }
+    // Fotos
+    try {
+        if (await liveFotos(cfg, id, ordner, dateien)) bereiche.add('fotos');
+    } catch (err) {
+        if (err.code === 'Passwort') warnung = liveFehlerText(err); else throw err;
+    }
     if (bereiche.size) liveAnzeigen(id, bereiche);
     return warnung;
+}
+
+/**
+ * Fotos abgleichen: eigene Fotos je als eigene Datei hochladen (auch nach Änderung der Notiz),
+ * fremde herunterladen und mit Absender speichern. Gelöschte eigene Fotos werden auch im Speicher gelöscht.
+ * Auf anderen iPads bleiben schon übernommene Fotos erhalten.
+ */
+async function liveFotos(cfg, id, ordner, dateien) {
+    const fotos = await DB.fotos(id);
+    const hoch = (await DB.einst('liveFotoHoch')) || {};
+    let hochNeu = false, neu = false, arbeit = 0;
+    const imSpeicher = new Map(dateien.filter((d) => d.key.startsWith(`${ordner}f/`)).map((d) => [d.key, d]));
+    const keyVon = (fid) => `${ordner}f/${String(fid).replace(/[^\w-]/g, '').slice(0, 60)}.bin`;
+    // eigene hochladen
+    for (const f of fotos) {
+        if (f.von) continue;
+        const key = keyVon(f.id);
+        const sig = `${f.zeit}|${f.notiz || ''}|${f.bild ? f.bild.size : 0}`;
+        if (hoch[key] === sig && imSpeicher.has(key)) continue;
+        if (arbeit >= LIVE_FOTOS_JE_RUNDE) break;
+        arbeit++;
+        const geraetName = (await DB.einst('geraetename')) || 'iPad';
+        const daten = await liveVerpackeFoto({ v: 1, art: 'foto', einsatz: String(id), id: f.id, zeit: f.zeit, w: f.w, h: f.h, notiz: f.notiz || '', von: geraetName, ts: Date.now() },
+            new Uint8Array(await f.bild.arrayBuffer()), key);
+        if (daten.length > LIVE_MAX) continue;
+        await s3Pruefe(await s3Anfrage(cfg, 'PUT', key, { body: daten, typ: 'application/octet-stream' }));
+        hoch[key] = sig; hochNeu = true;
+    }
+    // eigene, die hier gelöscht wurden, auch im Speicher löschen
+    for (const key of Object.keys(hoch)) {
+        if (!key.startsWith(`${ordner}f/`)) continue;
+        if (fotos.some((f) => !f.von && keyVon(f.id) === key)) continue;
+        await s3Anfrage(cfg, 'DELETE', key).catch(() => {});
+        delete hoch[key]; hochNeu = true;
+    }
+    // fremde herunterladen (neu oder geändert)
+    for (const [key, d] of imSpeicher) {
+        if (hoch[key]) continue;
+        const da = fotos.find((f) => f.von && f.liveKey === key);
+        if (da && da.liveEtag === d.etag) continue;
+        if (arbeit >= LIVE_FOTOS_JE_RUNDE) break;
+        arbeit++;
+        const r = await s3Pruefe(await s3Anfrage(cfg, 'GET', key));
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        if (bytes.length > LIVE_MAX) continue;
+        const m = await liveEntpacke(bytes, key);
+        if (m.art !== 'foto' || String(m.einsatz) !== String(id) || !m.daten || m.daten.length < 4 || m.daten[0] !== 0xff || m.daten[1] !== 0xd8) continue;
+        const fid = String(m.id || '').replace(/[^\w-]/g, '').slice(0, 60);
+        if (!fid || fotos.some((f) => f.id === fid && !f.von)) continue;
+        await DB.speichereFoto({
+            id: fid, einsatz: id, zeit: Number(m.zeit) || Date.now(), bild: new Blob([m.daten], { type: 'image/jpeg' }),
+            w: Math.max(1, Math.min(10000, Number(m.w) || 1)), h: Math.max(1, Math.min(10000, Number(m.h) || 1)),
+            notiz: String(m.notiz || '').slice(0, 500), von: String(m.von || 'anderes iPad').slice(0, 40), liveKey: key, liveEtag: d.etag,
+        });
+        neu = true;
+    }
+    if (hochNeu) await DB.setzeEinst('liveFotoHoch', hoch);
+    return neu;
 }
 
 // ---------- Anzeige ----------
 const LIVE_TAB_BEREICHE = {
     uebersicht: ['staerke', 'alarm', 'wetter'], karte: ['karte', 'wetter'], ablauf: ['ablauf'], as: ['as', 'ablauf'],
-    blatt: ['blatt', 'wetter'], rea: ['blatt'], funk: ['blatt', 'ablauf'], vu: ['blatt'], prot: ['blatt', 'as'],
+    blatt: ['blatt', 'wetter'], rea: ['blatt'], funk: ['blatt', 'ablauf'], vu: ['blatt'], prot: ['blatt', 'as'], fotos: ['fotos'],
 };
 
 /** Neue Daten von anderen iPads anzeigen, ohne laufende Eingaben zu stören */
@@ -479,7 +563,8 @@ async function liveAnzeigen(id, bereiche) {
     const tab = (location.hash.split('/')[3] || 'uebersicht');
     // Formularfelder und Zeichnungen in Arbeit nicht überschreiben – dann später
     const fokus = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && $('#inhalt') && $('#inhalt').contains(document.activeElement);
-    if (fokus || live.beruehrt || document.querySelector('.dlg-hg')) { live.ausstehend = { id, bereiche: offen }; aktuell = { ...neu }; return; }
+    const grossBild = $('#f-gross') && !$('#f-gross').hidden;
+    if (fokus || live.beruehrt || grossBild || document.querySelector('.dlg-hg')) { live.ausstehend = { id, bereiche: offen }; aktuell = { ...neu }; return; }
     live.ausstehend = null;
     aktuell = neu;
     if (offen.has('abschluss')) { zeigeListe(); const y = $('#haupt').scrollTop; zeigeEinsatz(aktuell, tab); $('#haupt').scrollTop = y; return; }

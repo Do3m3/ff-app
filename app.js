@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.12.0';
+const APP_VERSION = '1.13.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -1418,10 +1418,40 @@ function oeffneExtern(url) {
     const l = document.createElement('a'); l.href = url; l.target = '_blank'; l.rel = 'noopener';
     document.body.appendChild(l); l.click(); l.remove();
 }
+/*
+ * Andere Apps öffnen. Aus der Web-App heraus öffnet iPadOS Links nach https:// nur im Browser, nicht in der App.
+ * Deshalb: Field Maps über seine eigene Adresse (arcgis-fieldmaps://) oder über einen Kurzbefehl,
+ * Euro Rescue (hat keine eigene Adresse) über einen Kurzbefehl in der Kurzbefehle-App.
+ */
+let appStart = {};
+const kurzbefehlUrl = (name, text) => `shortcuts://run-shortcut?name=${encodeURIComponent(name)}${text ? `&input=text&text=${encodeURIComponent(text)}` : ''}`;
+function starteApp(url) { location.href = url; }
 function oeffneHydranten(lat, lon) {
     const url = fieldMapsUrl(fieldMapsLink, lat, lon);
     if (!url) { toast('Zuerst unter Einrichtung die Hydrantenkarte (Field Maps) eintragen'); return; }
+    const art = appStart.fmArt || 'app';
+    const istFm = url.startsWith('https://fieldmaps.arcgis.app/');
+    if (art === 'kurzbefehl' && appStart.fmKurz) return starteApp(kurzbefehlUrl(appStart.fmKurz, url));
+    if (art === 'app' && istFm) return starteApp(url.replace('https://fieldmaps.arcgis.app/', 'arcgis-fieldmaps://'));
     oeffneExtern(url);
+}
+function oeffneEuroRescue() {
+    if (appStart.erKurz) return starteApp(kurzbefehlUrl(appStart.erKurz));
+    const d = document.createElement('div');
+    d.className = 'dlg-hg';
+    d.innerHTML = `<div class="dlg" role="dialog" aria-label="Euro Rescue">
+        <div class="dlg-kopf"><h2>Euro Rescue öffnen</h2><button class="knopf zweit klein" data-d="ab">Schließen</button></div>
+        <p>Euro Rescue lässt sich aus der Einsatz-App nur über einen Kurzbefehl starten. Einmal je iPad einrichten:</p>
+        <ol><li>App „Kurzbefehle“ öffnen, oben rechts „+“.</li><li>Aktion „App öffnen“ hinzufügen und Euro Rescue wählen.</li>
+            <li>Den Kurzbefehl „Euro Rescue“ nennen.</li><li>Hier unter Einrichtung bei „Name des Kurzbefehls für Euro Rescue“ denselben Namen eintragen.</li></ol>
+        <div class="reihe mt"><button class="knopf" data-d="einr">Zur Einrichtung</button><button class="knopf zweit" data-d="store">Im App Store anzeigen</button></div></div>`;
+    document.body.appendChild(d);
+    d.addEventListener('click', (ev) => {
+        const b = ev.target.closest('button');
+        if (ev.target === d || (b && b.dataset.d === 'ab')) d.remove();
+        if (b && b.dataset.d === 'einr') { d.remove(); location.hash = '#/einrichtung'; }
+        if (b && b.dataset.d === 'store') { d.remove(); oeffneExtern(EURO_RESCUE); }
+    });
 }
 
 // ---------- Verkehrsunfall ----------
@@ -1472,7 +1502,7 @@ function vuTab(e, el) {
             return;
         }
         const fs = vuFunkspruch(aktuell);
-        if (b.dataset.vu === 'rescue') oeffneExtern(EURO_RESCUE);
+        if (b.dataset.vu === 'rescue') oeffneEuroRescue();
         if (b.dataset.vu === 'kopieren' && fs) {
             try { await navigator.clipboard.writeText(fs.text); toast('Funkspruch kopiert'); } catch (err) { toast('Kopieren nicht möglich'); }
         }
@@ -2356,6 +2386,11 @@ async function zeichenblatt(el) {
             ${sd.bild ? `<img src="${sd.bild.src}" alt="Arbeitsblatt ${esc(sd.titel)}" draggable="false">` : ''}<canvas></canvas></div>
             <div class="reihe klein-text" style="justify-content:space-between"><span>${esc(sd.titel)}</span><button class="mini" data-zb-leeren="${sd.nr}">Seite leeren</button></div></div>`).join('')}`;
     el.appendChild(sec);
+    // Werkzeugleiste klebt beim Scrollen direkt unter dem Kopf (Farbe usw. auf jeder Seite erreichbar)
+    const leiste = $('.zb-werkzeuge', sec);
+    const leisteOben = () => { const k = $('#haupt .kopf'); if (leiste.isConnected) leiste.style.top = `${k ? k.offsetHeight : 0}px`; };
+    leisteOben();
+    window.addEventListener('resize', leisteOben);
 
     let farbe = ZB_FARBEN[0], breite = 1.6, radierer = false, textModus = false, fingerAn = finger;
     const verlaufStack = [];
@@ -2741,7 +2776,7 @@ async function fotosTab(e, el) {
     el.innerHTML = `
         <section class="karte-box">
             <h3>Fotos</h3>
-            <p class="klein-text" style="margin-top:0">Fotos bleiben nur auf diesem iPad, kommen in den PDF-Bericht und werden mit „Stand senden“ an das Führungs-iPad übertragen.</p>
+            <p class="klein-text" style="margin-top:0">${live.an ? 'Fotos gehen über den Live-Abgleich verschlüsselt an die anderen iPads und kommen in den PDF-Bericht.' : 'Fotos bleiben nur auf diesem iPad, kommen in den PDF-Bericht und werden mit „Stand senden“ an das Führungs-iPad übertragen.'}</p>
             <div class="reihe">
                 <label class="knopf">Foto aufnehmen<input type="file" id="f-kamera" accept="image/*" capture="environment" hidden></label>
                 <label class="knopf zweit">Aus Fotos wählen<input type="file" id="f-auswahl" accept="image/*" multiple hidden></label>
@@ -2757,7 +2792,7 @@ async function fotosTab(e, el) {
             const u = URL.createObjectURL(f.bild); fotoUrls.push(u);
             return `<figure class="foto karte-box">
                 <img src="${u}" alt="Foto ${uhr(f.zeit)}" data-gross="${u}">
-                <figcaption><span class="z">${uhr(f.zeit)} Uhr</span>
+                <figcaption><span class="z">${uhr(f.zeit)} Uhr${f.von ? ` · ${esc(f.von)}` : ''}</span>
                     <input data-notiz="${esc(f.id)}" value="${esc(f.notiz || '')}" placeholder="Notiz zum Foto">
                     <button class="mini" data-weg="${esc(f.id)}" aria-label="Foto löschen">✕</button></figcaption>
             </figure>`;
@@ -3386,6 +3421,12 @@ async function zeigeEinrichtung() {
                     <small>Holt Wind, Temperatur und Niederschlag an der Einsatzstelle von Open-Meteo (frei, ohne Anmeldung). Dabei werden nur die Koordinaten der Einsatzstelle übertragen. Ausgeschaltet: Abruf nur über den Knopf in der Übersicht.</small></div>
                 <label class="feld ganz"><span>Hydrantenkarte in Field Maps (Link oder Karten-ID)</span><input id="e-fieldmaps" value="${esc(fmLink)}" placeholder="https://fieldmaps.arcgis.app/?…itemID=… oder 32-stellige ID">
                     <small id="e-fieldmaps-info">${fmLink ? fmHinweis(fmLink) : 'In Field Maps die Karte öffnen, „Teilen“ → Link kopieren und hier einfügen.'}</small></label>
+                <div class="feld ganz"><span>Andere Apps: Field Maps öffnen über</span><div class="chips">
+                    ${[['app', 'App direkt'], ['kurzbefehl', 'Kurzbefehl'], ['web', 'Browser']].map(([k, l]) => `<button type="button" class="chip${(appStart.fmArt || 'app') === k ? ' an' : ''}" data-fm-art="${k}">${l}</button>`).join('')}</div>
+                    <small>„App direkt“ startet Field Maps über seine eigene Adresse. Klappt das auf einem iPad nicht, „Kurzbefehl“ wählen: in der App Kurzbefehle einen Kurzbefehl mit den Aktionen „Kurzbefehleingabe empfangen“ und „URLs öffnen“ anlegen und hier den Namen eintragen.</small></div>
+                <label class="feld"><span>Name des Kurzbefehls für Field Maps</span><input id="e-fm-kurz" value="${esc(appStart.fmKurz || 'Field Maps')}" autocomplete="off"></label>
+                <label class="feld"><span>Name des Kurzbefehls für Euro Rescue</span><input id="e-er-kurz" value="${esc(appStart.erKurz || '')}" placeholder="z. B. Euro Rescue" autocomplete="off">
+                    <small>Kurzbefehl mit der Aktion „App öffnen“ → Euro Rescue. Leer = beim Antippen erscheint eine Anleitung.</small></label>
                 <label class="feld"><span>Leitstelle (Rufname, Vorgabe im Reiter Funk)</span><input id="e-leitstelle" value="${esc(funkLeitstelle)}" placeholder="z. B. Leitstelle Borken"></label>
                 <label class="feld ganz"><span>Standard-Rufgruppen (je Zeile: Zweck; Rufgruppe; TMO oder DMO)</span><textarea id="e-funk" placeholder="Einsatz; …; TMO&#10;Atemschutz; …; DMO">${esc(funkVorlage)}</textarea>
                     <small>Im Reiter Funk mit einem Knopf übernehmen.</small></label>
@@ -3400,7 +3441,7 @@ async function zeigeEinrichtung() {
         </section>
         <section class="karte-box" id="l-box">
             <h2>Live-Abgleich zwischen den iPads (Test)</h2>
-            <p>Gleicht offene Einsätze alle paar Sekunden mit den anderen iPads ab: Karte, Ablauf, Kräfte, Arbeitsblatt, Atemschutz, Funk, VU und Protokoll. Dazu kommt laufend die Stärkemeldung vom Adapter. Das funktioniert, solange die App geöffnet ist. Alles wird auf dem iPad verschlüsselt, bevor es in den Speicher geht. Fotos werden nicht übertragen.</p>
+            <p>Gleicht offene Einsätze alle paar Sekunden mit den anderen iPads ab: Karte, Ablauf, Kräfte, Arbeitsblatt, Atemschutz, Funk, VU und Protokoll. Dazu kommt laufend die Stärkemeldung vom Adapter. Das funktioniert, solange die App geöffnet ist. Fotos gehen ebenfalls mit. Alles wird auf dem iPad verschlüsselt, bevor es in den Speicher geht.</p>
             <div class="formular mt">
                 <div class="feld"><span>Live-Abgleich</span><div class="chips"><button type="button" class="chip${lc.an ? ' an' : ''}" id="l-an">Eingeschaltet</button></div>
                     <small>Standardmäßig aus. Ausgeschaltet arbeitet das iPad wie bisher für sich.</small></div>
@@ -3527,6 +3568,13 @@ async function zeigeEinrichtung() {
             $$('[data-design]').forEach((x) => x.classList.toggle('an', x === b));
         };
     });
+    const appStartSichern = async () => {
+        appStart = { ...appStart, fmKurz: $('#e-fm-kurz').value.trim(), erKurz: $('#e-er-kurz').value.trim() };
+        await DB.setzeEinst('appStart', appStart);
+    };
+    $$('[data-fm-art]').forEach((b) => { b.onclick = async () => { appStart.fmArt = b.dataset.fmArt; $$('[data-fm-art]').forEach((x) => x.classList.toggle('an', x === b)); await appStartSichern(); }; });
+    $('#e-fm-kurz').onchange = appStartSichern;
+    $('#e-er-kurz').onchange = appStartSichern;
     $('#e-fieldmaps').oninput = async (ev) => {
         const v = ev.target.value.trim();
         fieldMapsLink = v;
@@ -3774,6 +3822,7 @@ async function start() {
     await aufraeumen().catch(() => {});
     setInterval(() => { if (!document.hidden) aufraeumen().catch(() => {}); }, 30 * 60 * 1000);
     fieldMapsLink = (await DB.einst('fieldMaps')) || '';
+    appStart = (await DB.einst('appStart')) || {};
     await nachholen();
     await liveStarte().catch((err) => console.warn('Live-Abgleich:', err));
     zeigeRolle();

@@ -534,3 +534,4 @@ table.tab input { min-height: 40px; }
 .zb-flaeche.text-modus { cursor: text; }
 .zb-flaeche.notiz { background-color: #fff; background-image: linear-gradient(#eef1f5 1px, transparent 1px); background-size: 100% 4.5%; }
 #zb-text-ein { min-height: 120px; }
+.zb-werkzeuge { position: sticky; z-index: 400; background: var(--flaeche); margin: 0 -10px 6px; padding: 8px 10px; border-radius: 10px; box-shadow: 0 4px 10px rgba(0, 0, 0, .08); }
