@@ -541,3 +541,7 @@ table.tab input { min-height: 40px; }
 .live-log .hoch .pfeil { color: #1565c0; }
 .live-log .runter .pfeil { color: #2e7d32; }
 .live-log .fehler td { color: #c62828; }
+.live-ampel { border-radius: 10px; padding: 12px 14px; font-weight: 600; color: #fff; text-align: center; }
+.live-ampel.gruen { background: #2e7d32; }
+.live-ampel.rot { background: #c62828; }
+.live-ampel.grau { background: #9e9e9e; }

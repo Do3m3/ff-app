@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.15.0';
+const APP_VERSION = '1.15.1';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -214,7 +214,6 @@ function uebersicht(e, el) {
                 ${!a.aao ? '<div class="klein-text">Keine Angabe</div>' : ''}
             </section>
             ${staerkeHtml(e)}
-            ${live.an ? `<section class="karte-box voll" id="live-box">${liveStatusHtml(e.id)}</section>` : ''}
             <section class="karte-box">
                 <h3>Einsatzort</h3>
                 ${a.so ? `<div class="wert gross">${esc(a.so)}</div>` : (objekt ? `<div class="wert gross">${esc(objekt)}</div>` : '')}
@@ -232,6 +231,7 @@ function uebersicht(e, el) {
             ${a.gg ? `<section class="karte-box"><h3>Gefahrgut</h3><div class="warnung">${teile(a.gg, /^Gefahrstoff:\s*/).map(esc).join('<br>')}</div></section>` : ''}
             ${box('Alarmierte Einheiten', a.einh ? `<div class="wert">${esc(a.einh)}</div>` : '')}
             <section class="karte-box" id="wetter-box">${wetterHtml(e)}</section>
+            ${live.an ? `<div class="voll" id="live-box">${liveAmpelHtml()}</div>` : ''}
         </div>`;
     wetterVerhalten(e);
     const hy = $('[data-hydranten]', el);

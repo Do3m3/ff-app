@@ -625,9 +625,17 @@ function liveStatusHtml(id) {
         <div class="klein-text">${ipads.length ? `Mit ${ipads.map((q) => `${esc(q.von)} (${wann(q.zeit)})`).join(', ')}` : 'Noch keine Daten von anderen iPads zu diesem Einsatz.'}${staerke ? ` · Stärkemeldung vom Adapter ${wann(staerke.zeit)}` : ''}</div></div>`;
 }
 
+/** Übersicht: nur ein grünes oder rotes Feld (Einzelheiten stehen in der Einrichtung) */
+function liveAmpelHtml() {
+    const s = live.status;
+    const farbe = s.ok === false ? 'rot' : (s.ok ? 'gruen' : 'grau');
+    const text = s.ok === false ? 'Live-Abgleich gestört' : (s.ok ? 'Live-Abgleich läuft' : 'Live-Abgleich verbindet …');
+    return `<div class="live-ampel ${farbe}" title="${esc(s.ok === false ? s.text : '')}">${text}</div>`;
+}
+
 function liveZeigeStatus() {
     const b = $('#live-box');
-    if (b && aktuell) b.innerHTML = liveStatusHtml(aktuell.id);
+    if (b) b.innerHTML = liveAmpelHtml();
     const l = $('#l-log');
     if (l) l.innerHTML = liveLogHtml(liveLogLesen().slice(0, 30));
     const st = $('#l-status');
