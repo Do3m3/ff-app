@@ -271,13 +271,20 @@ function liveBereinige(x) {
     e.lz = zeiten(x.lz); e.lg = zeiten(x.lg);
     const zb = {};
     for (const [s, liste] of Object.entries(x.zeichnung && typeof x.zeichnung === 'object' ? x.zeichnung : {})) {
-        if (!/^\d{1,2}$/.test(s) || !Array.isArray(liste)) continue;
-        zb[s] = liste.filter((st) => st && typeof st === 'object' && st.id && Array.isArray(st.p)).map((st) => ({
+        if (!/^(\d{1,2}|notiz)$/.test(s) || !Array.isArray(liste)) continue;
+        const farbe = (f) => (/^#[0-9a-f]{3,8}$/i.test(f) ? f : '#111111');
+        const zahl01 = (n) => Math.min(1, Math.max(0, Number(n) || 0));
+        zb[s] = liste.filter((st) => st && typeof st === 'object' && st.id && (Array.isArray(st.p) || st.typ === 'text')).map((st) => (st.typ === 'text' ? {
+            id: String(st.id).slice(0, 100), typ: 'text', t: String(st.t || '').slice(0, 2000), x: zahl01(st.x), y: zahl01(st.y), f: farbe(st.f), g: Math.min(0.1, Math.max(0.005, Number(st.g) || 0.022)),
+        } : {
             id: String(st.id).slice(0, 100), f: /^#[0-9a-f]{3,8}$/i.test(st.f) ? st.f : '#1565c0', w: Math.min(20, Math.max(0.2, Number(st.w) || 1.6)),
             p: st.p.filter((q) => Array.isArray(q) && q.length === 2 && q.every((n) => Number.isFinite(Number(n)))).map((q) => [Number(q[0]), Number(q[1])]),
         }));
     }
+    // Stand von einem iPad mit älterer App: Seite 2 war damals nicht gedreht
+    if (!(Number(x.zbV) >= 2) && (zb['2'] || []).length) zb['2'] = zbDrehePunkte(zb['2']);
     e.zeichnung = zb;
+    e.zbV = 2;
     e.staerke = liveStaerkeSauber(x.staerke);
     const ab = x.abschlussAlle;
     e.abschlussAlle = ab && typeof ab === 'object' && Number.isFinite(Number(ab.ts))

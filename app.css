@@ -529,3 +529,8 @@ table.tab input { min-height: 40px; }
 .archiv-kopf { display: block; width: calc(100% - 16px); margin: 12px 8px 4px; padding: 10px 12px; text-align: left; border: 0; border-radius: 10px; background: var(--hg); color: var(--text2); font-weight: 600; font-size: 14px; }
 .archiv .eintrag { opacity: .85; }
 .leer.klein { padding: 16px; font-size: 14px; }
+
+/* Arbeitsblatt: Text-Werkzeug und Notizblatt */
+.zb-flaeche.text-modus { cursor: text; }
+.zb-flaeche.notiz { background-color: #fff; background-image: linear-gradient(#eef1f5 1px, transparent 1px); background-size: 100% 4.5%; }
+#zb-text-ein { min-height: 120px; }

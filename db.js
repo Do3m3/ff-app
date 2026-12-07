@@ -83,7 +83,7 @@ async function uebernimmEinsatz(n) {
         await DB.speichere({
             id, quelle: 'push', test: n.t === 1, alarm: n, angelegt: jetzt, geaendert: jetzt, letzterAlarm: jetzt,
             verlauf: [{ zeit: jetzt, text: `Alarm empfangen: ${n.sw || 'ohne Stichwort'}` }],
-            vorgang: [], blatt: {}, karte: { elemente: [] }, kraefte: [], abgeschlossen: false, bearbeitet: 0,
+            vorgang: [], blatt: {}, karte: { elemente: [] }, kraefte: [], abgeschlossen: false, bearbeitet: 0, zbV: 2,
         });
         return { id, neu: true, erhoeht: false };
     }

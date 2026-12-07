@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.11.0';
+const APP_VERSION = '1.12.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -2218,6 +2218,7 @@ const ZB_STANDARD = 842 / 596; // A4 quer
 function zbStriche(g, striche, b, h) {
     g.lineCap = 'round'; g.lineJoin = 'round';
     for (const s of striche || []) {
+        if (s.typ === 'text') { zbText(g, s, b, h); continue; }
         if (!s.p || !s.p.length) continue;
         g.strokeStyle = s.f; g.lineWidth = Math.max(0.6, s.w * b / 1000);
         g.beginPath();
@@ -2227,9 +2228,102 @@ function zbStriche(g, striche, b, h) {
     }
 }
 
+const ZB_TEXT_SCHRIFT = '-apple-system, "Helvetica Neue", Arial, sans-serif';
+/** Schriftgröße eines Textes in Pixeln (g = Anteil der Seitenbreite) */
+const zbTextPx = (s, b) => Math.max(6, (Number(s.g) || 0.022) * b);
+function zbText(g, s, b, h) {
+    const px = zbTextPx(s, b);
+    g.save();
+    g.fillStyle = s.f || '#111111';
+    g.font = `${px}px ${ZB_TEXT_SCHRIFT}`;
+    g.textBaseline = 'top';
+    String(s.t || '').split('\n').forEach((z, i) => g.fillText(z, s.x * b, s.y * h + i * px * 1.25));
+    g.restore();
+}
+/** Rahmen eines Textes in Pixeln (zum Antippen und Radieren) */
+function zbTextRahmen(s, b, h) {
+    const px = zbTextPx(s, b);
+    const zeilen = String(s.t || '').split('\n');
+    const breite = Math.max(...zeilen.map((z) => z.length)) * px * 0.56;
+    return { x0: s.x * b - 6, y0: s.y * h - 6, x1: s.x * b + breite + 6, y1: s.y * h + zeilen.length * px * 1.25 + 6 };
+}
+
+/** Text auf dem Blatt eingeben oder ändern (mehrzeilig). Liefert den Text, '' zum Löschen oder null (Abbruch). */
+function zbTextDialog(alt) {
+    return new Promise((fertig) => {
+        const d = document.createElement('div');
+        d.className = 'dlg-hg';
+        d.innerHTML = `<div class="dlg" role="dialog" aria-label="Text">
+            <div class="dlg-kopf"><h2>${alt ? 'Text ändern' : 'Text auf das Blatt'}</h2><button class="knopf zweit klein" data-d="ab">Abbrechen</button></div>
+            <textarea id="zb-text-ein" rows="4" placeholder="Text eingeben (Zeilenumbruch möglich)">${esc(alt || '')}</textarea>
+            <div class="reihe mt"><button class="knopf" data-d="ok">Übernehmen</button>${alt ? '<button class="knopf gefahr" data-d="weg">Text löschen</button>' : ''}</div></div>`;
+        document.body.appendChild(d);
+        const ein = $('#zb-text-ein', d);
+        setTimeout(() => ein.focus(), 50);
+        const zu = (wert) => { d.remove(); fertig(wert); };
+        d.addEventListener('click', (ev) => {
+            const b = ev.target.closest('button');
+            if (ev.target === d) return zu(null);
+            if (!b) return;
+            if (b.dataset.d === 'ab') zu(null);
+            if (b.dataset.d === 'weg') zu('');
+            if (b.dataset.d === 'ok') zu(ein.value.replace(/\s+$/, '').slice(0, 2000));
+        });
+    });
+}
+
+// Seiten des Arbeitsblatts: die Vorlage (Seite 2 um 90 Grad nach links gedreht) und ein leeres Notizblatt
+const ZB_DREHEN = { 2: -90 };
+const ZB_NOTIZ = 'notiz';
+const ZB_NOTIZ_RATIO = 842 / 596;
+const zbDrehCache = new Map();
+async function zbGedreht(v, grad) {
+    const key = `${grad}|${v.w}|${v.h}|${v.src.length}|${v.src.slice(-64)}`;
+    if (zbDrehCache.has(key)) return zbDrehCache.get(key);
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = v.src; });
+    const c = document.createElement('canvas');
+    c.width = v.h; c.height = v.w;
+    const g = c.getContext('2d');
+    g.translate(c.width / 2, c.height / 2);
+    g.rotate((grad * Math.PI) / 180);
+    g.drawImage(img, -v.w / 2, -v.h / 2, v.w, v.h);
+    const neu = { ...v, src: c.toDataURL('image/jpeg', 0.9), w: v.h, h: v.w };
+    zbDrehCache.set(key, neu);
+    return neu;
+}
+async function zbSeiten() {
+    const vorlage = (await DB.einst('vorlage')) || [];
+    const roh = vorlage.length ? vorlage : [null, null];
+    const seiten = [];
+    for (let i = 0; i < roh.length; i++) {
+        const nr = String(i + 1);
+        let v = roh[i];
+        if (v && ZB_DREHEN[nr]) { try { v = await zbGedreht(v, ZB_DREHEN[nr]); } catch (err) { /* ungedreht */ } }
+        const ratio = v ? v.w / v.h : (ZB_DREHEN[nr] ? 1 / ZB_STANDARD : ZB_STANDARD);
+        seiten.push({ nr, titel: `Seite ${nr}`, bild: v, ratio });
+    }
+    seiten.push({ nr: ZB_NOTIZ, titel: 'Notizblatt', bild: null, ratio: ZB_NOTIZ_RATIO });
+    return seiten;
+}
+
+/** Ältere Zeichnungen auf Seite 2 an die gedrehte Seite anpassen (einmal je Einsatz) */
+function zbDrehePunkte(liste) {
+    return (liste || []).map((s) => (s.typ === 'text' ? { ...s, x: s.y, y: 1 - s.x } : { ...s, p: (s.p || []).map((q) => [q[1], +(1 - q[0]).toFixed(4)]) }));
+}
+async function migriereZeichnungen() {
+    for (const e of await DB.alle()) {
+        if (e.zbV >= 2) continue;
+        await DB.aendere(e.id, (d) => {
+            if (d.zeichnung && (d.zeichnung['2'] || []).length) d.zeichnung = { ...d.zeichnung, 2: zbDrehePunkte(d.zeichnung['2']) };
+            d.zbV = 2;
+            return d;
+        });
+    }
+}
+
 /** Seite als Bild (Vorlage + Zeichnung) für den PDF-Bericht */
-async function zbSeitenBild(vorlage, striche, breite = 2200) {
-    const ratio = vorlage ? vorlage.w / vorlage.h : ZB_STANDARD;
+async function zbSeitenBild(vorlage, striche, breite = 2200, ratioOhne = ZB_STANDARD) {
+    const ratio = vorlage ? vorlage.w / vorlage.h : ratioOhne;
     const c = document.createElement('canvas');
     c.width = breite; c.height = Math.round(breite / ratio);
     const g = c.getContext('2d');
@@ -2243,7 +2337,7 @@ async function zbSeitenBild(vorlage, striche, breite = 2200) {
 
 async function zeichenblatt(el) {
     const vorlage = (await DB.einst('vorlage')) || [];
-    const seiten = vorlage.length ? vorlage : [null, null];
+    const seiten = await zbSeiten();
     const finger = (await DB.einst('zbFinger')) === true;
     const sec = document.createElement('section');
     sec.className = 'karte-box zb';
@@ -2252,17 +2346,18 @@ async function zeichenblatt(el) {
         <div class="reihe zb-werkzeuge">
             ${ZB_FARBEN.map((f, i) => `<button class="farbe${i === 0 ? ' an' : ''}" data-zb-farbe="${f}" style="background:${f}" aria-label="Farbe"></button>`).join('')}
             <button class="chip an" data-zb-breite="1.6">fein</button><button class="chip" data-zb-breite="4">dick</button>
+            <button class="chip" data-zb-text>Text</button>
             <button class="chip" data-zb-radierer>Radierer</button>
             <button class="chip" data-zb-zurueck>Rückgängig</button>
             <button class="chip${finger ? ' an' : ''}" data-zb-finger>Mit Finger zeichnen</button>
         </div>
-        <p class="klein-text">Mit dem Apple Pencil direkt auf das Blatt schreiben. Der Finger scrollt die Seite (außer „Mit Finger zeichnen“ ist an). Zum genauen Schreiben mit zwei Fingern hineinzoomen.</p>
-        ${seiten.map((v, i) => `<div class="zb-seite"><div class="zb-flaeche" data-seite="${i + 1}" style="aspect-ratio:${v ? v.w / v.h : ZB_STANDARD}">
-            ${v ? `<img src="${v.src}" alt="Arbeitsblatt Seite ${i + 1}" draggable="false">` : ''}<canvas></canvas></div>
-            <div class="reihe klein-text" style="justify-content:space-between"><span>Seite ${i + 1}</span><button class="mini" data-zb-leeren="${i + 1}">Seite leeren</button></div></div>`).join('')}`;
+        <p class="klein-text">Mit dem Apple Pencil direkt auf das Blatt schreiben. Der Finger scrollt die Seite (außer „Mit Finger zeichnen“ ist an). Zum genauen Schreiben mit zwei Fingern hineinzoomen. „Text“ einschalten und auf die Stelle tippen, um mit der Tastatur zu schreiben; einen Text antippen, um ihn zu ändern.</p>
+        ${seiten.map((sd) => `<div class="zb-seite"><div class="zb-flaeche${sd.nr === ZB_NOTIZ ? ' notiz' : ''}" data-seite="${sd.nr}" style="aspect-ratio:${sd.ratio}">
+            ${sd.bild ? `<img src="${sd.bild.src}" alt="Arbeitsblatt ${esc(sd.titel)}" draggable="false">` : ''}<canvas></canvas></div>
+            <div class="reihe klein-text" style="justify-content:space-between"><span>${esc(sd.titel)}</span><button class="mini" data-zb-leeren="${sd.nr}">Seite leeren</button></div></div>`).join('')}`;
     el.appendChild(sec);
 
-    let farbe = ZB_FARBEN[0], breite = 1.6, radierer = false, fingerAn = finger;
+    let farbe = ZB_FARBEN[0], breite = 1.6, radierer = false, textModus = false, fingerAn = finger;
     const verlaufStack = [];
     const striche = () => (aktuell.zeichnung || {});
     // nur die eigenen Änderungen schreiben: Striche von anderen iPads (Live-Abgleich) bleiben erhalten
@@ -2299,8 +2394,9 @@ async function zeichenblatt(el) {
         const b = ev.target.closest('button');
         if (!b) return;
         if (b.dataset.zbFarbe) { farbe = b.dataset.zbFarbe; radierer = false; $$('[data-zb-farbe]', sec).forEach((x) => x.classList.toggle('an', x === b)); $('[data-zb-radierer]', sec).classList.remove('an'); }
+        if (b.hasAttribute('data-zb-text')) { textModus = !textModus; b.classList.toggle('an', textModus); if (textModus) { radierer = false; $('[data-zb-radierer]', sec).classList.remove('an'); } flaechen.forEach((fl) => fl.classList.toggle('text-modus', textModus)); }
         if (b.dataset.zbBreite) { breite = Number(b.dataset.zbBreite); $$('[data-zb-breite]', sec).forEach((x) => x.classList.toggle('an', x === b)); }
-        if (b.hasAttribute('data-zb-radierer')) { radierer = !radierer; b.classList.toggle('an', radierer); }
+        if (b.hasAttribute('data-zb-radierer')) { radierer = !radierer; b.classList.toggle('an', radierer); if (radierer) { textModus = false; $('[data-zb-text]', sec).classList.remove('an'); flaechen.forEach((fl) => fl.classList.remove('text-modus')); } }
         if (b.hasAttribute('data-zb-finger')) { fingerAn = !fingerAn; b.classList.toggle('an', fingerAn); setzeTouch(); DB.setzeEinst('zbFinger', fingerAn); }
         if (b.hasAttribute('data-zb-zurueck')) {
             const letzter = verlaufStack.pop();
@@ -2308,7 +2404,7 @@ async function zeichenblatt(el) {
             await sichere(letzter.seite, (striche()[letzter.seite] || []).filter((s) => s.id !== letzter.id));
             flaechen.forEach(zeichne);
         }
-        if (b.dataset.zbLeeren && confirm(`Alle Zeichnungen auf Seite ${b.dataset.zbLeeren} löschen?`)) {
+        if (b.dataset.zbLeeren && confirm(`Alle Zeichnungen und Texte auf ${b.dataset.zbLeeren === ZB_NOTIZ ? 'dem Notizblatt' : `Seite ${b.dataset.zbLeeren}`} löschen?`)) {
             await sichere(b.dataset.zbLeeren, []);
             flaechen.forEach(zeichne);
         }
@@ -2319,14 +2415,48 @@ async function zeichenblatt(el) {
         let strich = null, zeiger = null;
         const pos = (ev) => { const r = fl.getBoundingClientRect(); return [Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height))]; };
         const darf = (ev) => ev.pointerType === 'pen' || ev.pointerType === 'mouse' || fingerAn;
+        const textBei = (ev) => {
+            const [x, y] = pos(ev), r = fl.getBoundingClientRect();
+            const px = x * r.width, py = y * r.height;
+            return [...(striche()[seite] || [])].reverse().find((s) => {
+                if (s.typ !== 'text') return false;
+                const k = zbTextRahmen(s, r.width, r.height);
+                return px >= k.x0 && px <= k.x1 && py >= k.y0 && py <= k.y1;
+            });
+        };
+        // Text: Antippen (Finger, Stift oder Maus) setzt einen neuen Text oder ändert einen vorhandenen
+        let tipp = null;
+        fl.addEventListener('pointerdown', (ev) => { if (textModus) tipp = { x: ev.clientX, y: ev.clientY, t: Date.now() }; }, true);
+        fl.addEventListener('pointerup', async (ev) => {
+            if (!textModus || !tipp) return;
+            const war = tipp; tipp = null;
+            if (Math.hypot(ev.clientX - war.x, ev.clientY - war.y) > 12 || Date.now() - war.t > 1500) return;
+            ev.preventDefault();
+            const vorhanden = textBei(ev);
+            const [x, y] = pos(ev);
+            const t = await zbTextDialog(vorhanden ? vorhanden.t : '');
+            if (t === null || (!vorhanden && !t.trim())) return;
+            const liste = striche()[seite] || [];
+            if (vorhanden) {
+                const neu = t.trim() ? liste.map((s) => (s.id === vorhanden.id ? { ...s, id: neueId(), t } : s)) : liste.filter((s) => s.id !== vorhanden.id);
+                await sichere(seite, neu);
+            } else {
+                const s = { id: neueId(), typ: 'text', t, x: +x.toFixed(4), y: +y.toFixed(4), f: farbe, g: breite > 2 ? 0.032 : 0.022 };
+                verlaufStack.push({ seite, id: s.id });
+                await sichere(seite, [...liste, s]);
+            }
+            zeichne(fl);
+        });
         fl.addEventListener('pointerdown', (ev) => {
-            if (!darf(ev) || zeiger !== null) return;
+            if (textModus || !darf(ev) || zeiger !== null) return;
             ev.preventDefault();
             if (radierer) {
                 const [x, y] = pos(ev), r = fl.getBoundingClientRect();
                 const liste = striche()[seite] || [];
                 let best = 14, weg = null;
-                for (const s of liste) for (const q of s.p) {
+                const t = textBei(ev);
+                if (t) weg = t.id;
+                else for (const s of liste) for (const q of (s.p || [])) {
                     const d = Math.hypot((q[0] - x) * r.width, (q[1] - y) * r.height);
                     if (d < best) { best = d; weg = s.id; }
                 }
@@ -2555,7 +2685,11 @@ function bereinigeEinsatz(x) {
 async function leseStand(datei) {
     const d = JSON.parse(await datei.text());
     if (d.format !== 'ff-reken-einsatz' || !d.einsatz || !d.einsatz.id) throw new Error('Das ist keine Einsatz-Datei dieser App');
+    const alteSeite2 = !(Number(d.einsatz.zbV) >= 2);
     d.einsatz = bereinigeEinsatz(d.einsatz);
+    // Datei von einem iPad mit älterer App: Zeichnungen auf Seite 2 an die gedrehte Seite anpassen
+    if (alteSeite2 && d.einsatz.zeichnung && (d.einsatz.zeichnung['2'] || []).length) d.einsatz.zeichnung = { ...d.einsatz.zeichnung, 2: zbDrehePunkte(d.einsatz.zeichnung['2']) };
+    d.einsatz.zbV = 2;
     const von = String(d.geraet || 'anderes iPad').slice(0, 40);
     // Fotos: fehlende übernehmen (gleiche ID = schon vorhanden)
     let neueFotos = 0;
@@ -3070,13 +3204,16 @@ async function erstellePdf(e) {
     }
 
     // Arbeitsblatt zum Zeichnen: jede beschriebene Seite als eigene Querformat-Seite am Ende
-    const vorlage = (await DB.einst('vorlage')) || [];
-    for (const [seite, liste] of Object.entries(e.zeichnung || {}).sort()) {
+    for (const sd of await zbSeiten()) {
+        const liste = (e.zeichnung || {})[sd.nr];
         if (!liste || !liste.length) continue;
-        const { bild: sb, ratio } = await zbSeitenBild(vorlage[Number(seite) - 1] || null, liste);
-        doc.addPage('a4', 'landscape');
-        const bh = Math.min(195, 287 / ratio);
-        doc.addImage(sb, 'JPEG', (297 - bh * ratio) / 2, 5, bh * ratio, bh);
+        const { bild: sb, ratio } = await zbSeitenBild(sd.bild, liste, 2200, sd.ratio);
+        // hochkant (gedrehte Seite 2) auf eine Hochformat-Seite, sonst Querformat
+        const hoch = ratio < 1;
+        doc.addPage('a4', hoch ? 'portrait' : 'landscape');
+        const B = hoch ? 210 : 297, H = hoch ? 297 : 210;
+        const bh = Math.min(H - 15, (B - 10) / ratio);
+        doc.addImage(sb, 'JPEG', (B - bh * ratio) / 2, 5, bh * ratio, bh);
     }
     const n = doc.getNumberOfPages();
     const geraet = (await DB.einst('geraetename')) || '';
@@ -3113,7 +3250,7 @@ function zeigeNeu() {
         const id = `m${jetzt.toString(36)}`;
         const alarm = { v: 1, id, sw, adr: $('#n-adr').value.trim(), txt: $('#n-txt').value.trim(), dt: `${datum(jetzt)} ${uhr(jetzt)} Uhr` };
         if (ort) { alarm.lat = ort[0]; alarm.lon = ort[1]; }
-        await DB.speichere({ id, quelle: 'manuell', test: false, alarm, angelegt: jetzt, geaendert: jetzt, verlauf: [{ zeit: jetzt, text: 'Einsatz von Hand angelegt' }], vorgang: [], blatt: {}, karte: { elemente: [] }, kraefte: [], abgeschlossen: false, bearbeitet: jetzt });
+        await DB.speichere({ id, quelle: 'manuell', test: false, alarm, angelegt: jetzt, geaendert: jetzt, verlauf: [{ zeit: jetzt, text: 'Einsatz von Hand angelegt' }], vorgang: [], blatt: {}, karte: { elemente: [] }, kraefte: [], abgeschlossen: false, bearbeitet: jetzt, zbV: 2 });
         await ladeListe();
         location.hash = `#/e/${id}/uebersicht`;
     };
@@ -3633,6 +3770,7 @@ async function start() {
     } catch (err) { /* ältere Geräte */ }
     // beim Zurückkehren in die App Liste auffrischen (Push kam, während die App im Hintergrund war)
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { ladeListe(); nachholen(); } bildschirmAn(); });
+    await migriereZeichnungen().catch((err) => console.warn('Zeichnungen:', err));
     await aufraeumen().catch(() => {});
     setInterval(() => { if (!document.hidden) aufraeumen().catch(() => {}); }, 30 * 60 * 1000);
     fieldMapsLink = (await DB.einst('fieldMaps')) || '';
