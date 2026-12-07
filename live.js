@@ -18,7 +18,7 @@ const LIVE_FOTOS_JE_RUNDE = 3; // je Runde höchstens so viele Fotos hoch- bzw. 
 
 const live = {
     an: false, cfg: null, geraet: '', schluessel: null, timer: null, laeuft: false, nochmal: false, anstoss: null,
-    basis: new Map(), gesehen: new Map(), hochgeladen: new Map(), quellen: new Map(),
+    basis: new Map(), gesehen: new Map(), cache: new Map(), hochgeladen: new Map(), quellen: new Map(),
     status: { ok: null, zeit: 0, text: '' }, ausstehend: null, hooks: {},
 };
 
@@ -205,18 +205,20 @@ function liveFelder(...es) {
 }
 
 /** Vergleicht den Stand mit dem zuletzt abgeglichenen und stempelt jede Änderung mit der Uhrzeit. */
-function liveStempel(e, basis, jetzt) {
-    e.lz = e.lz && typeof e.lz === 'object' ? e.lz : {};
-    e.lg = e.lg && typeof e.lg === 'object' ? e.lg : {};
+// Zeitstempel: lz/lg = letzte Änderung/Löschung (alle iPads), ez/eg = letzte Änderung/Löschung durch das Führungs-iPad (ELW)
+function liveStempel(e, basis, jetzt, fuehrung) {
+    for (const k of ['lz', 'lg', 'ez', 'eg']) e[k] = e[k] && typeof e[k] === 'object' ? e[k] : {};
     if (!basis) return false;
     let neu = false;
+    const aendern = (key) => { e.lz[key] = jetzt; if (fuehrung) e.ez[key] = jetzt; neu = true; };
+    const loeschen = (key) => { e.lg[key] = jetzt; if (fuehrung) e.eg[key] = jetzt; neu = true; };
     for (const d of liveListen(e, basis)) {
         const alt = new Map((d.hole(basis) || []).map((x) => [d.id(x), JSON.stringify(x)]));
         const jetztL = new Map((d.hole(e) || []).map((x) => [d.id(x), JSON.stringify(x)]));
-        for (const [id, j] of jetztL) if (alt.get(id) !== j) { e.lz[d.p + id] = jetzt; neu = true; }
-        for (const id of alt.keys()) if (!jetztL.has(id)) { e.lg[d.p + id] = jetzt; neu = true; }
+        for (const [id, j] of jetztL) if (alt.get(id) !== j) aendern(d.p + id);
+        for (const id of alt.keys()) if (!jetztL.has(id)) loeschen(d.p + id);
     }
-    for (const f of liveFelder(e, basis)) if (liveJj(f.hole(e)) !== liveJj(f.hole(basis))) { e.lz[f.k] = jetzt; neu = true; }
+    for (const f of liveFelder(e, basis)) if (liveJj(f.hole(e)) !== liveJj(f.hole(basis))) aendern(f.k);
     return neu;
 }
 
@@ -228,16 +230,35 @@ function liveStempel(e, basis, jetzt) {
 function liveZusammen(l, f) {
     const z = liveKlon(l);
     const lzL = l.lz || {}, lzF = f.lz || {};
-    const lz = { ...lzL }, lg = { ...(l.lg || {}) };
-    for (const [k, v] of Object.entries(lzF)) if (!(lz[k] >= v)) lz[k] = v;
-    for (const [k, v] of Object.entries(f.lg || {})) if (!(lg[k] >= v)) lg[k] = v;
+    const ezL = l.ez || {}, ezF = f.ez || {};
+    const mische = (a, b) => { const m = { ...(a || {}) }; for (const [k, v] of Object.entries(b || {})) if (!(m[k] >= v)) m[k] = v; return m; };
+    const lz = mische(lzL, lzF), lg = mische(l.lg, f.lg), ez = mische(ezL, ezF), eg = mische(l.eg, f.eg);
     const bereiche = new Set();
+    let zurueck = 0;
+    // Steht die Fassung einer Seite vom ELW (letzte Änderung dort durch das ELW)?
+    const vomElw = (lzS, ezS, key) => !!ezS[key] && (lzS[key] || 0) <= ezS[key];
     const wahl = (a, b, key) => {
         const ta = lzL[key] || 0, tb = lzF[key] || 0;
+        // ELW gewinnt: hat das ELW den Eintrag geändert, gilt dessen Fassung vor Änderungen normaler iPads
+        if (ez[key]) {
+            const elwA = vomElw(lzL, ezL, key), elwB = vomElw(lzF, ezF, key);
+            if (elwA !== elwB) {
+                const w = elwA ? a : b;
+                if (w === b && ta > (ezL[key] || 0)) zurueck++;
+                lz[key] = Math.max(ezL[key] || 0, ezF[key] || 0);
+                return w;
+            }
+        }
         if (ta !== tb) return tb > ta ? b : a;
         return liveJj(b) > liveJj(a) ? b : a;
     };
-    const lebt = (key) => !(lg[key] && lg[key] >= (lz[key] || 0));
+    const lebt = (key) => {
+        // vom ELW gelöscht (und danach vom ELW nicht wieder geändert): gelöscht
+        if (eg[key] && eg[key] >= (ez[key] || 0)) return false;
+        // vom ELW angelegt oder geändert: normale iPads können es nicht löschen
+        if (ez[key]) return true;
+        return !(lg[key] && lg[key] >= (lz[key] || 0));
+    };
     for (const d of liveListen(l, f)) {
         const la = d.hole(z) || [], fa = d.hole(f) || [];
         const fm = new Map(fa.map((x) => [d.id(x), x]));
@@ -256,7 +277,11 @@ function liveZusammen(l, f) {
             const id = d.id(y);
             if (da.has(id)) continue;
             da.add(id);
-            if (lebt(d.p + id)) aus.push(y);
+            if (lebt(d.p + id)) {
+                aus.push(y);
+                // hier gelöscht, aber vom ELW: kommt zurück
+                if ((l.lg || {})[d.p + id] && ez[d.p + id] && !(l.eg || {})[d.p + id]) zurueck++;
+            }
         }
         if (liveJj(aus) !== liveJj(la)) { d.setze(z, aus); bereiche.add(d.b); }
     }
@@ -279,8 +304,8 @@ function liveZusammen(l, f) {
             bereiche.add('abschluss');
         }
     }
-    z.lz = lz; z.lg = lg;
-    return { e: z, bereiche };
+    z.lz = lz; z.lg = lg; z.ez = ez; z.eg = eg;
+    return { e: z, bereiche, zurueck };
 }
 
 /** Fremden Stand auf eine saubere Form bringen (wie beim AirDrop-Import) */
@@ -288,7 +313,7 @@ function liveBereinige(x) {
     const e = bereinigeEinsatz(x);
     const zeiten = (o) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).slice(0, 20000)
         .filter(([k, v]) => typeof k === 'string' && k.length < 260 && Number.isFinite(v)).map(([k, v]) => [k, Number(v)]));
-    e.lz = zeiten(x.lz); e.lg = zeiten(x.lg);
+    e.lz = zeiten(x.lz); e.lg = zeiten(x.lg); e.ez = zeiten(x.ez); e.eg = zeiten(x.eg);
     const zb = {};
     for (const [s, liste] of Object.entries(x.zeichnung && typeof x.zeichnung === 'object' ? x.zeichnung : {})) {
         if (!/^(\d{1,2}|notiz)$/.test(s) || !Array.isArray(liste)) continue;
@@ -375,7 +400,7 @@ async function liveStarte() {
     const neu = JSON.stringify(cfg) !== JSON.stringify(live.cfg);
     live.cfg = cfg;
     live.an = bereit;
-    if (neu) { live.kennungOk = false; live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
+    if (neu) { live.kennungOk = false; live.cache.clear(); live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
     clearTimeout(live.timer);
     live.timer = null;
     if (bereit) liveTakt(300);
@@ -407,6 +432,7 @@ async function liveRunde() {
             live.nochmal = false;
             const cfg = live.cfg;
             await liveSchluessel(cfg);
+            live.fuehrung = (await DB.einst('rolle')) === 'fuehrung';
             if (!live.kennungOk) { await liveKennungPruefen(cfg); live.kennungOk = true; }
             const grenze = Date.now() - LIVE_STUNDEN * 3600 * 1000;
             // offene Einsätze; abgeschlossene nur, wenn das Führungs-iPad sie für alle geschlossen hat
@@ -450,6 +476,7 @@ async function liveEinsatz(cfg, id) {
             const obj = await liveEntpacke(bytes, d.key);
             obj.__groesse = bytes.length;
             fremd.push(obj);
+            if (obj.art === 'stand') live.cache.set(d.key, obj);
             quellen.set(d.key, { von: String(obj.von || (obj.art === 'staerke' ? 'Adapter' : 'iPad')).slice(0, 40), art: obj.art === 'staerke' ? 'staerke' : 'stand', zeit: Number(obj.ts) || d.zeit });
             live.gesehen.set(d.key, d.etag);
         } catch (err) {
@@ -464,14 +491,21 @@ async function liveEinsatz(cfg, id) {
 
     const basis = live.basis.get(id);
     const bereiche = new Set();
+    let zurueck = 0;
     const ergebnis = await DB.aendereWenn(id, (lokal) => {
         const jetzt = Date.now();
         let z = liveKlon(lokal);
-        let geaendert = liveStempel(z, basis, jetzt) || !basis;
-        for (const obj of fremd) {
+        const eigeneAenderung = liveStempel(z, basis, jetzt, live.fuehrung);
+        let geaendert = eigeneAenderung || !basis;
+        // Normales iPad hat etwas geändert: auch die schon bekannten Stände (z. B. vom ELW) erneut anwenden,
+        // damit Einträge des ELW sofort wieder Vorrang bekommen
+        const alle = eigeneAenderung && !live.fuehrung
+            ? [...[...live.cache.entries()].filter(([k, o]) => k.startsWith(ordner) && !fremd.includes(o)).map(([, o]) => o), ...fremd] : fremd;
+        for (const obj of alle) {
             if (obj.art === 'stand' && obj.e && String(obj.e.id) === String(id)) {
                 const r = liveZusammen(z, liveBereinige(obj.e));
                 z = r.e;
+                zurueck += r.zurueck;
                 r.bereiche.forEach((b) => bereiche.add(b));
             } else if (obj.art === 'staerke' && String(obj.id) === String(id)) {
                 const s = liveStaerkeSauber(obj);
@@ -483,6 +517,10 @@ async function liveEinsatz(cfg, id) {
     });
     const stand = ergebnis || (await DB.hole(id));
     if (!stand) return warnung;
+    if (zurueck && !live.fuehrung) {
+        if (Date.now() - (live.zurueckHinweis || 0) > 20000) { live.zurueckHinweis = Date.now(); toast('Änderung zurückgesetzt: Einträge des Führungs-iPads (ELW) haben Vorrang'); }
+        liveLog('info', `${((stand.alarm || {}).sw || 'Einsatz').slice(0, 40)}: ${zurueck} Änderung(en) an Einträgen des ELW zurückgesetzt (ELW hat Vorrang)`, id);
+    }
     const sw = ((stand.alarm || {}).sw || 'Einsatz').slice(0, 40);
     for (const obj of fremd) {
         if (obj.art === 'staerke') liveLog('runter', `${sw}: Stärkemeldung vom Adapter (Komme ${obj.ja}, Komme nicht ${obj.nein}, Offen ${obj.offen})`, id);
