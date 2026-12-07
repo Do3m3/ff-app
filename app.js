@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.15.1';
+const APP_VERSION = '1.15.2';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -1431,7 +1431,15 @@ function oeffneHydranten(lat, lon) {
     if (!url) { toast('Zuerst unter Einrichtung die Hydrantenkarte (Field Maps) eintragen'); return; }
     const art = appStart.fmArt || 'app';
     const istFm = url.startsWith('https://fieldmaps.arcgis.app/');
-    if (art === 'kurzbefehl' && appStart.fmKurz) return starteApp(kurzbefehlUrl(appStart.fmKurz, url));
+    if (art === 'kurzbefehl' && appStart.fmKurz) {
+        // Kurzbefehl öffnet nur die App (wie bei Euro Rescue). Die Koordinaten der Einsatzstelle liegen
+        // dann in der Zwischenablage und können in Field Maps in die Suche eingefügt werden.
+        const la = Number(lat), lo = Number(lon);
+        if (Number.isFinite(la) && Number.isFinite(lo) && navigator.clipboard) {
+            navigator.clipboard.writeText(`${la.toFixed(6)}, ${lo.toFixed(6)}`).then(() => toast('Koordinaten kopiert – in Field Maps in die Suche einfügen'), () => {});
+        }
+        return starteApp(kurzbefehlUrl(appStart.fmKurz));
+    }
     if (art === 'app' && istFm) return starteApp(url.replace('https://fieldmaps.arcgis.app/', 'arcgis-fieldmaps://'));
     oeffneExtern(url);
 }
@@ -3449,7 +3457,7 @@ async function zeigeEinrichtung() {
                     <small id="e-fieldmaps-info">${fmLink ? fmHinweis(fmLink) : 'In Field Maps die Karte öffnen, „Teilen“ → Link kopieren und hier einfügen.'}</small></label>
                 <div class="feld ganz"><span>Andere Apps: Field Maps öffnen über</span><div class="chips">
                     ${[['app', 'App direkt'], ['kurzbefehl', 'Kurzbefehl'], ['web', 'Browser']].map(([k, l]) => `<button type="button" class="chip${(appStart.fmArt || 'app') === k ? ' an' : ''}" data-fm-art="${k}">${l}</button>`).join('')}</div>
-                    <small>„App direkt“ startet Field Maps über seine eigene Adresse. Klappt das auf einem iPad nicht, „Kurzbefehl“ wählen: in der App Kurzbefehle einen Kurzbefehl mit den Aktionen „Kurzbefehleingabe empfangen“ und „URLs öffnen“ anlegen und hier den Namen eintragen.</small></div>
+                    <small>„App direkt“ startet Field Maps über seine eigene Adresse. Klappt das auf einem iPad nicht, „Kurzbefehl“ wählen: in der App Kurzbefehle einen Kurzbefehl mit nur der Aktion „App öffnen“ → Field Maps anlegen (wie bei Euro Rescue) und hier den Namen eintragen. Die Koordinaten der Einsatzstelle werden dabei in die Zwischenablage kopiert und lassen sich in Field Maps in die Suche einfügen.</small></div>
                 <label class="feld"><span>Name des Kurzbefehls für Field Maps</span><input id="e-fm-kurz" value="${esc(appStart.fmKurz || 'Field Maps')}" autocomplete="off"></label>
                 <label class="feld"><span>Name des Kurzbefehls für Euro Rescue</span><input id="e-er-kurz" value="${esc(appStart.erKurz || '')}" placeholder="z. B. Euro Rescue" autocomplete="off">
                     <small>Kurzbefehl mit der Aktion „App öffnen“ → Euro Rescue. Leer = beim Antippen erscheint eine Anleitung.</small></label>
