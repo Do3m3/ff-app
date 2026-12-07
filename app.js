@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.17.0';
+const APP_VERSION = '1.17.1';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -159,7 +159,7 @@ async function route() {
 
 function kopf(e, tab) {
     const a = e.alarm || {};
-    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['rea', 'Reanimation'], ['vu', 'VU'], ['prot', 'Protokoll'], ['fotos', 'Fotos'], ['as', 'Atemschutz'], ['funk', 'Funk'], ['mehr', 'Export']];
+    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['rea', 'Reanimation'], ['vu', 'VU'], ['fotos', 'Fotos'], ['as', 'Atemschutz'], ['funk', 'Funk'], ['prot', 'Protokoll'], ['mehr', 'Export']];
     if (tab === 'fotos') fotoNeuWeg(e.id);
     const fotoNeu = tab !== 'fotos' && fotoNeuDa(e.id);
     return `<div class="kopf">
