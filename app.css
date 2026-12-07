@@ -545,3 +545,4 @@ table.tab input { min-height: 40px; }
 .live-ampel.gruen { background: #2e7d32; }
 .live-ampel.rot { background: #c62828; }
 .live-ampel.grau { background: #9e9e9e; }
+.rot-text { color: #c62828; }
