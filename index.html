@@ -10,7 +10,7 @@
     <meta name="apple-mobile-web-app-title" content="Einsatz">
     <meta name="format-detection" content="telephone=no">
     <title>FF Reken Einsatz</title>
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-aZhufv0i0lLV6uFdwqnFkZwOCI+lCAE2kIlpvzIozAQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org https://sgx.geodatenzentrum.de https://www.wms.nrw.de https://a.tile.opentopomap.org; connect-src 'self' data: blob: https://api.open-meteo.com; worker-src 'self'; manifest-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-aZhufv0i0lLV6uFdwqnFkZwOCI+lCAE2kIlpvzIozAQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org https://sgx.geodatenzentrum.de https://www.wms.nrw.de https://a.tile.opentopomap.org; connect-src 'self' data: blob: https://api.open-meteo.com https://*.your-objectstorage.com; worker-src 'self'; manifest-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="apple-touch-icon" href="apple-touch-icon.png">
     <link rel="icon" href="icon-192.png">
@@ -39,6 +39,7 @@
     <script src="db.js"></script>
     <script src="werkzeuge.js"></script>
     <script src="blatt.js"></script>
+    <script src="live.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

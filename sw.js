@@ -1,9 +1,9 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-06-18';
+const VERSION = 'ffr-2026-12-07-10';
 const APP = [
-    './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './manifest.webmanifest',
+    './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './live.js', './manifest.webmanifest',
     './icon-192.png', './icon-512.png', './apple-touch-icon.png',
     './lib/leaflet/leaflet.js', './lib/leaflet/leaflet.css', './lib/jspdf.umd.min.js',
     './lib/leaflet/images/layers.png', './lib/leaflet/images/layers-2x.png',
@@ -56,6 +56,7 @@ self.addEventListener('fetch', (event) => {
     if (req.method !== 'GET') return;
     const url = new URL(req.url);
     if (url.pathname.endsWith('/vorlage.enc')) return; // geschützte Vorlage immer frisch aus dem Netz
+    if (url.hostname.endsWith('.your-objectstorage.com')) return; // Live-Abgleich: nie zwischenspeichern
     if (KACHEL_HOSTS.includes(url.hostname)) {
         event.respondWith(kachel(req).catch(() => new Response('', { status: 504 })));
         return;

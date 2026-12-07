@@ -1,0 +1,516 @@
+/*
+ * Live-Abgleich zwischen den iPads über einen S3-Speicher (Hetzner Object Storage). Standardmäßig aus.
+ * Jedes iPad legt je Einsatz eine eigene, verschlüsselte Datei ab und liest die Dateien der anderen.
+ * Der Adapter legt dort zusätzlich die Stärkemeldung (Rückmeldungen aus GroupAlarm) ab.
+ * Verschlüsselung: AES-256-GCM, Schlüssel per PBKDF2 aus dem gemeinsamen Einsatz-Passwort.
+ * Zusammenführen: je Eintrag gewinnt die jüngere Änderung, Gelöschtes bleibt gelöscht.
+ */
+'use strict';
+
+const LIVE_HOST = 'your-objectstorage.com';
+const LIVE_ORTE = [['fsn1', 'Falkenstein (fsn1)'], ['nbg1', 'Nürnberg (nbg1)'], ['hel1', 'Helsinki (hel1)']];
+const LIVE_SALZ = 'ff-reken-live-v1';
+const LIVE_RUNDEN = 200000;
+const LIVE_TAKT = 4000;
+const LIVE_STUNDEN = 12;
+const LIVE_MAX = 4 * 1024 * 1024;
+
+const live = {
+    an: false, cfg: null, geraet: '', schluessel: null, timer: null, laeuft: false, nochmal: false, anstoss: null,
+    basis: new Map(), gesehen: new Map(), hochgeladen: new Map(), quellen: new Map(),
+    status: { ok: null, zeit: 0, text: '' }, ausstehend: null, hooks: {},
+};
+
+const liveText = new TextEncoder();
+const liveHex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const liveJj = (v) => (v === undefined ? '' : JSON.stringify(v));
+const liveKlon = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+// ---------- S3 (Signatur Version 4) ----------
+async function liveSha(daten) {
+    return liveHex(await crypto.subtle.digest('SHA-256', typeof daten === 'string' ? liveText.encode(daten) : daten));
+}
+async function liveHmac(key, text) {
+    const k = await crypto.subtle.importKey('raw', typeof key === 'string' ? liveText.encode(key) : key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return crypto.subtle.sign('HMAC', k, liveText.encode(text));
+}
+const liveUri = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+class LiveFehler extends Error {
+    constructor(code, status, text) { super(text || code); this.code = code; this.status = status; }
+}
+
+async function s3Anfrage(cfg, methode, key, { query = {}, body = null, typ = '' } = {}) {
+    const host = `${cfg.bucket}.${cfg.ort}.${LIVE_HOST}`;
+    const pfad = `/${String(key).split('/').map(liveUri).join('/')}`;
+    const qs = Object.keys(query).sort().map((k) => `${liveUri(k)}=${liveUri(String(query[k]))}`).join('&');
+    const amz = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+    const tag = amz.slice(0, 8);
+    const daten = body ? new Uint8Array(body) : new Uint8Array(0);
+    const ph = await liveSha(daten);
+    const signiert = 'host;x-amz-content-sha256;x-amz-date';
+    const kanon = [methode, pfad, qs, `host:${host}\nx-amz-content-sha256:${ph}\nx-amz-date:${amz}\n`, signiert, ph].join('\n');
+    const bereich = `${tag}/${cfg.ort}/s3/aws4_request`;
+    const sts = ['AWS4-HMAC-SHA256', amz, bereich, await liveSha(kanon)].join('\n');
+    let k = await liveHmac(`AWS4${cfg.sk}`, tag);
+    k = await liveHmac(k, cfg.ort); k = await liveHmac(k, 's3'); k = await liveHmac(k, 'aws4_request');
+    const headers = {
+        'x-amz-date': amz, 'x-amz-content-sha256': ph,
+        Authorization: `AWS4-HMAC-SHA256 Credential=${cfg.ak}/${bereich}, SignedHeaders=${signiert}, Signature=${liveHex(await liveHmac(k, sts))}`,
+    };
+    if (typ) headers['content-type'] = typ;
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 15000);
+    try {
+        return await fetch(`https://${host}${pfad}${qs ? `?${qs}` : ''}`, {
+            method: methode, headers, body: body ? daten : undefined, cache: 'no-store', credentials: 'omit', mode: 'cors', signal: ctrl.signal,
+        });
+    } catch (err) {
+        throw new LiveFehler(err.name === 'AbortError' ? 'Zeit' : 'Netz', 0);
+    } finally { clearTimeout(t); }
+}
+
+async function s3Pruefe(r) {
+    if (r.ok) return r;
+    let code = '';
+    try { code = ((await r.text()).match(/<Code>([^<]+)<\/Code>/) || [])[1] || ''; } catch (err) { /* leer */ }
+    throw new LiveFehler(code || `HTTP ${r.status}`, r.status);
+}
+
+async function s3Liste(cfg, prefix) {
+    const r = await s3Pruefe(await s3Anfrage(cfg, 'GET', '', { query: { 'list-type': '2', prefix } }));
+    const xml = new DOMParser().parseFromString(await r.text(), 'application/xml');
+    const wert = (el, n) => { const x = el.getElementsByTagName(n)[0]; return x ? x.textContent : ''; };
+    return [...xml.getElementsByTagName('Contents')].map((c) => ({ key: wert(c, 'Key'), etag: wert(c, 'ETag'), zeit: Date.parse(wert(c, 'LastModified')) || 0 }));
+}
+
+function liveFehlerText(err) {
+    const c = err && err.code;
+    if (c === 'Netz') return 'Keine Verbindung zum Speicher (kein Netz oder die Freigabe für die App fehlt).';
+    if (c === 'Zeit') return 'Der Speicher antwortet nicht (Zeitüberschreitung).';
+    if (c === 'SignatureDoesNotMatch') return 'Secret Key passt nicht.';
+    if (c === 'InvalidAccessKeyId') return 'Access Key unbekannt.';
+    if (c === 'RequestTimeTooSkewed') return 'Die Uhrzeit dieses iPads weicht zu stark ab.';
+    if (c === 'NoSuchBucket') return 'Bucket nicht gefunden (Name oder Standort prüfen).';
+    if (c === 'AccessDenied') return 'Kein Zugriff auf den Bucket (Zugangsdaten aus einem anderen Projekt?).';
+    if (c === 'Passwort') return 'Das Einsatz-Passwort passt nicht zu dem der anderen iPads.';
+    return `Fehler: ${(err && (err.code || err.message)) || err}`;
+}
+
+// ---------- Verschlüsselung ----------
+async function liveSchluessel(cfg) {
+    const id = `${cfg.pw}\u0000`;
+    if (live.schluessel && live.schluessel.id === id) return live.schluessel;
+    const basis = await crypto.subtle.importKey('raw', liveText.encode(cfg.pw), 'PBKDF2', false, ['deriveBits']);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: liveText.encode(LIVE_SALZ), iterations: LIVE_RUNDEN }, basis, 512));
+    live.schluessel = {
+        id,
+        aes: await crypto.subtle.importKey('raw', bits.slice(0, 32), 'AES-GCM', false, ['encrypt', 'decrypt']),
+        name: await crypto.subtle.importKey('raw', bits.slice(32), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
+    };
+    return live.schluessel;
+}
+
+/** Ordner im Bucket für einen Einsatz: verrät weder Einsatznummer noch Stichwort */
+async function liveOrdner(id) {
+    const s = live.schluessel;
+    return `v1/${liveHex(await crypto.subtle.sign('HMAC', s.name, liveText.encode(`einsatz|${id}`))).slice(0, 32)}/`;
+}
+
+async function liveStrom(daten, art, packen) {
+    const strom = new Blob([daten]).stream().pipeThrough(packen ? new CompressionStream(art) : new DecompressionStream(art));
+    return new Uint8Array(await new Response(strom).arrayBuffer());
+}
+
+/** Aufbau: "FL1" | 1 Byte (1 = komprimiert) | 12 Byte IV | AES-GCM (Dateiname als Zusatzdaten) */
+async function liveVerpacke(obj, key) {
+    let roh = liveText.encode(JSON.stringify(obj));
+    let art = 0;
+    if (typeof CompressionStream !== 'undefined') { roh = await liveStrom(roh, 'deflate', true); art = 1; }
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: liveText.encode(key) }, live.schluessel.aes, roh));
+    const aus = new Uint8Array(4 + 12 + ct.length);
+    aus.set(liveText.encode('FL1'), 0); aus[3] = art; aus.set(iv, 4); aus.set(ct, 16);
+    return aus;
+}
+
+async function liveEntpacke(bytes, key) {
+    if (bytes.length < 32 || String.fromCharCode(bytes[0], bytes[1], bytes[2]) !== 'FL1') throw new LiveFehler('Format', 0);
+    let roh;
+    try {
+        roh = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(4, 16), additionalData: liveText.encode(key) }, live.schluessel.aes, bytes.slice(16)));
+    } catch (err) { throw new LiveFehler('Passwort', 0); }
+    if (bytes[3] === 1) roh = await liveStrom(roh, 'deflate', false);
+    return JSON.parse(new TextDecoder().decode(roh));
+}
+
+// ---------- Was wird abgeglichen ----------
+const liveId = (x) => String((x && x.id) || JSON.stringify(x)).slice(0, 200);
+
+function liveListen(...es) {
+    const listen = [
+        { p: 'v:', b: 'ablauf', hole: (e) => e.vorgang, setze: (e, l) => { e.vorgang = l; }, id: liveId },
+        { p: 'k:', b: 'ablauf', hole: (e) => e.kraefte, setze: (e, l) => { e.kraefte = l; }, id: (x) => String((x && x.name) || '').trim().toLowerCase() },
+        { p: 'm:', b: 'karte', hole: (e) => e.karte && e.karte.elemente, setze: (e, l) => { e.karte = { ...(e.karte || {}), elemente: l }; }, id: liveId },
+        {
+            p: 't:', b: 'as', hole: (e) => e.atemschutz && e.atemschutz.trupps, setze: (e, l) => { e.atemschutz = { ...normAs(e.atemschutz), trupps: l }; }, id: liveId,
+            // Meldungen eines Trupps nie verlieren, egal welcher Stand gewinnt
+            mische: (w, anderer) => {
+                const m = new Map();
+                for (const x of [...(w.meldungen || []), ...(anderer.meldungen || [])]) m.set(`${x.zeit}|${x.tf}|${x.tm}`, x);
+                return { ...w, meldungen: [...m.values()].sort((a, b) => (a.zeit || 0) - (b.zeit || 0)) };
+            },
+        },
+    ];
+    const seiten = new Set();
+    for (const e of es) for (const s of Object.keys((e && e.zeichnung) || {})) seiten.add(s);
+    for (const s of seiten) {
+        listen.push({ p: `z${s}:`, b: 'blatt', hole: (e) => e.zeichnung && e.zeichnung[s], setze: (e, l) => { e.zeichnung = { ...(e.zeichnung || {}), [s]: l }; }, id: liveId });
+    }
+    return listen;
+}
+
+function liveFelder(...es) {
+    const felder = [
+        { k: 'eb', b: 'karte', hole: (e) => e.karte && e.karte.ebenen, setze: (e, v) => { e.karte = { ...(e.karte || {}) }; if (v === undefined) delete e.karte.ebenen; else e.karte.ebenen = v; } },
+        { k: 'as', b: 'as', hole: (e) => (e.atemschutz ? { minuten: normAs(e.atemschutz).minuten, ueberwacher: normAs(e.atemschutz).ueberwacher } : undefined), setze: (e, v) => { if (v) e.atemschutz = { ...normAs(e.atemschutz), ...v }; } },
+        { k: 'kb', b: 'ablauf', hole: (e) => (e.kraefteBearbeitet ? true : undefined), setze: (e, v) => { e.kraefteBearbeitet = !!v; } },
+    ];
+    const keys = new Set();
+    for (const e of es) for (const k of Object.keys((e && e.blatt) || {})) keys.add(k);
+    for (const k of keys) {
+        felder.push({ k: `b:${k}`, b: 'blatt', hole: (e) => (e.blatt || {})[k], setze: (e, v) => { e.blatt = { ...(e.blatt || {}) }; if (v === undefined) delete e.blatt[k]; else e.blatt[k] = v; } });
+    }
+    return felder;
+}
+
+/** Vergleicht den Stand mit dem zuletzt abgeglichenen und stempelt jede Änderung mit der Uhrzeit. */
+function liveStempel(e, basis, jetzt) {
+    e.lz = e.lz && typeof e.lz === 'object' ? e.lz : {};
+    e.lg = e.lg && typeof e.lg === 'object' ? e.lg : {};
+    if (!basis) return false;
+    let neu = false;
+    for (const d of liveListen(e, basis)) {
+        const alt = new Map((d.hole(basis) || []).map((x) => [d.id(x), JSON.stringify(x)]));
+        const jetztL = new Map((d.hole(e) || []).map((x) => [d.id(x), JSON.stringify(x)]));
+        for (const [id, j] of jetztL) if (alt.get(id) !== j) { e.lz[d.p + id] = jetzt; neu = true; }
+        for (const id of alt.keys()) if (!jetztL.has(id)) { e.lg[d.p + id] = jetzt; neu = true; }
+    }
+    for (const f of liveFelder(e, basis)) if (liveJj(f.hole(e)) !== liveJj(f.hole(basis))) { e.lz[f.k] = jetzt; neu = true; }
+    return neu;
+}
+
+/**
+ * Führt einen fremden Stand in den eigenen ein. Je Eintrag gewinnt die jüngere Änderung; bei gleicher
+ * Zeit entscheidet ein fester Vergleich, damit alle iPads zum selben Ergebnis kommen. Gelöschtes bleibt gelöscht,
+ * außer es wurde danach noch einmal geändert.
+ */
+function liveZusammen(l, f) {
+    const z = liveKlon(l);
+    const lzL = l.lz || {}, lzF = f.lz || {};
+    const lz = { ...lzL }, lg = { ...(l.lg || {}) };
+    for (const [k, v] of Object.entries(lzF)) if (!(lz[k] >= v)) lz[k] = v;
+    for (const [k, v] of Object.entries(f.lg || {})) if (!(lg[k] >= v)) lg[k] = v;
+    const bereiche = new Set();
+    const wahl = (a, b, key) => {
+        const ta = lzL[key] || 0, tb = lzF[key] || 0;
+        if (ta !== tb) return tb > ta ? b : a;
+        return liveJj(b) > liveJj(a) ? b : a;
+    };
+    const lebt = (key) => !(lg[key] && lg[key] >= (lz[key] || 0));
+    for (const d of liveListen(l, f)) {
+        const la = d.hole(z) || [], fa = d.hole(f) || [];
+        const fm = new Map(fa.map((x) => [d.id(x), x]));
+        const aus = [], da = new Set();
+        for (const x of la) {
+            const id = d.id(x);
+            if (da.has(id)) continue;
+            da.add(id);
+            if (!lebt(d.p + id)) continue;
+            const y = fm.get(id);
+            let w = y ? wahl(x, y, d.p + id) : x;
+            if (y && d.mische) w = d.mische(w, w === x ? y : x);
+            aus.push(w);
+        }
+        for (const y of fa) {
+            const id = d.id(y);
+            if (da.has(id)) continue;
+            da.add(id);
+            if (lebt(d.p + id)) aus.push(y);
+        }
+        if (liveJj(aus) !== liveJj(la)) { d.setze(z, aus); bereiche.add(d.b); }
+    }
+    for (const fd of liveFelder(l, f)) {
+        const a = fd.hole(z), b = fd.hole(f);
+        if (liveJj(a) === liveJj(b)) continue;
+        if (wahl(a, b, fd.k) === b) { fd.setze(z, liveKlon(b)); bereiche.add(fd.b); }
+    }
+    if (f.wetter && (!z.wetter || (f.wetter.abgerufen || 0) > (z.wetter.abgerufen || 0))) { z.wetter = f.wetter; bereiche.add('wetter'); }
+    if (f.alarm && (!z.alarm || (f.alarm.ts || 0) > (z.alarm.ts || 0))) { z.alarm = f.alarm; bereiche.add('alarm'); }
+    if (f.staerke && (!z.staerke || (f.staerke.ts || 0) > (z.staerke.ts || 0))) { z.staerke = f.staerke; bereiche.add('staerke'); }
+    z.lz = lz; z.lg = lg;
+    return { e: z, bereiche };
+}
+
+/** Fremden Stand auf eine saubere Form bringen (wie beim AirDrop-Import) */
+function liveBereinige(x) {
+    const e = bereinigeEinsatz(x);
+    const zeiten = (o) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).slice(0, 20000)
+        .filter(([k, v]) => typeof k === 'string' && k.length < 260 && Number.isFinite(v)).map(([k, v]) => [k, Number(v)]));
+    e.lz = zeiten(x.lz); e.lg = zeiten(x.lg);
+    const zb = {};
+    for (const [s, liste] of Object.entries(x.zeichnung && typeof x.zeichnung === 'object' ? x.zeichnung : {})) {
+        if (!/^\d{1,2}$/.test(s) || !Array.isArray(liste)) continue;
+        zb[s] = liste.filter((st) => st && typeof st === 'object' && st.id && Array.isArray(st.p)).map((st) => ({
+            id: String(st.id).slice(0, 100), f: /^#[0-9a-f]{3,8}$/i.test(st.f) ? st.f : '#1565c0', w: Math.min(20, Math.max(0.2, Number(st.w) || 1.6)),
+            p: st.p.filter((q) => Array.isArray(q) && q.length === 2 && q.every((n) => Number.isFinite(Number(n)))).map((q) => [Number(q[0]), Number(q[1])]),
+        }));
+    }
+    e.zeichnung = zb;
+    e.staerke = liveStaerkeSauber(x.staerke);
+    e.wetter = x.wetter && typeof x.wetter === 'object'
+        ? Object.fromEntries(Object.entries(x.wetter).filter(([k, v]) => /^[a-z]{1,20}$/i.test(k) && Number.isFinite(v))) : undefined;
+    if (e.wetter && !Number.isFinite(e.wetter.windAus)) e.wetter = undefined;
+    delete e.blattOffen;
+    return e;
+}
+
+function liveStaerkeSauber(s) {
+    if (!s || typeof s !== 'object') return undefined;
+    const n = (v) => Math.max(0, Math.min(9999, Math.round(Number(v) || 0)));
+    return { ja: n(s.ja), nein: n(s.nein), offen: n(s.offen), ts: Number(s.ts) || 0, test: s.test === true };
+}
+
+/** Was ins eigene Paket kommt (Fotos nicht, die bleiben auf dem iPad bzw. gehen per AirDrop) */
+function liveTeil(e) {
+    const x = liveKlon(e);
+    delete x.blattOffen;
+    return x;
+}
+
+/**
+ * Gemeinsame Prüfdatei: Das erste iPad legt sie mit seinem Einsatz-Passwort an. Lässt sie sich hier nicht
+ * entschlüsseln, ist auf diesem iPad ein anderes Passwort eingetragen (sonst sähe es still keine Daten).
+ */
+async function liveKennungPruefen(cfg, neuAnlegen) {
+    const key = 'v1/kennung.bin';
+    const r = await s3Anfrage(cfg, 'GET', key);
+    if (r.status === 404 || neuAnlegen) {
+        await s3Pruefe(await s3Anfrage(cfg, 'PUT', key, { body: await liveVerpacke({ v: 1, art: 'kennung', ts: Date.now() }, key), typ: 'application/octet-stream' }));
+        return;
+    }
+    await s3Pruefe(r);
+    try { await liveEntpacke(new Uint8Array(await r.arrayBuffer()), key); } catch (err) { throw new LiveFehler('Passwort', 0); }
+}
+
+// ---------- Ablauf ----------
+async function liveStarte() {
+    const cfg = (await DB.einst('live')) || null;
+    live.geraet = (await DB.einst('liveGeraet')) || '';
+    if (!live.geraet) {
+        live.geraet = liveHex(crypto.getRandomValues(new Uint8Array(8)));
+        await DB.setzeEinst('liveGeraet', live.geraet);
+    }
+    const bereit = !!(cfg && cfg.an && cfg.ort && cfg.bucket && cfg.ak && cfg.sk && cfg.pw);
+    const neu = JSON.stringify(cfg) !== JSON.stringify(live.cfg);
+    live.cfg = cfg;
+    live.an = bereit;
+    if (neu) { live.kennungOk = false; live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
+    clearTimeout(live.timer);
+    live.timer = null;
+    if (bereit) liveTakt(300);
+    liveZeigeStatus();
+}
+
+function liveTakt(ms) {
+    clearTimeout(live.timer);
+    live.timer = setTimeout(async () => {
+        live.timer = null;
+        await liveRunde();
+        if (live.an) liveTakt(LIVE_TAKT);
+    }, ms);
+}
+
+/** Nach einer Änderung auf diesem iPad: bald hochladen */
+function liveAnstossen() {
+    if (!live.an) return;
+    clearTimeout(live.anstoss);
+    live.anstoss = setTimeout(() => liveTakt(0), 800);
+}
+
+async function liveRunde() {
+    if (!live.an || document.hidden) return;
+    if (live.laeuft) { live.nochmal = true; return; }
+    live.laeuft = true;
+    try {
+        do {
+            live.nochmal = false;
+            const cfg = live.cfg;
+            await liveSchluessel(cfg);
+            if (!live.kennungOk) { await liveKennungPruefen(cfg); live.kennungOk = true; }
+            const grenze = Date.now() - LIVE_STUNDEN * 3600 * 1000;
+            const liste = (await DB.alle()).filter((e) => !e.abgeschlossen && Math.max(e.geaendert || 0, e.letzterAlarm || 0, e.angelegt || 0) >= grenze);
+            let warnung = '';
+            for (const e of liste) {
+                const w = await liveEinsatz(cfg, e.id);
+                if (w) warnung = w;
+            }
+            live.status = { ok: !warnung, zeit: Date.now(), text: warnung };
+        } while (live.nochmal && live.an);
+    } catch (err) {
+        live.status = { ok: false, zeit: Date.now(), text: liveFehlerText(err) };
+    } finally {
+        live.laeuft = false;
+        liveZeigeStatus();
+        if (live.ausstehend) liveAnzeigen(live.ausstehend.id, null);
+    }
+}
+
+async function liveEinsatz(cfg, id) {
+    const ordner = await liveOrdner(id);
+    const eigen = `${ordner}${live.geraet}.bin`;
+    const dateien = await s3Liste(cfg, ordner);
+    const fremd = [];
+    let warnung = '';
+    const quellen = live.quellen.get(id) || new Map();
+    for (const d of dateien) {
+        if (d.key === eigen || !d.key.endsWith('.bin')) continue;
+        if (live.gesehen.get(d.key) === d.etag) continue;
+        try {
+            const r = await s3Pruefe(await s3Anfrage(cfg, 'GET', d.key));
+            const bytes = new Uint8Array(await r.arrayBuffer());
+            if (bytes.length > LIVE_MAX) throw new LiveFehler('Groesse', 0);
+            const obj = await liveEntpacke(bytes, d.key);
+            fremd.push(obj);
+            quellen.set(d.key, { von: String(obj.von || (obj.art === 'staerke' ? 'Adapter' : 'iPad')).slice(0, 40), art: obj.art === 'staerke' ? 'staerke' : 'stand', zeit: Number(obj.ts) || d.zeit });
+            live.gesehen.set(d.key, d.etag);
+        } catch (err) {
+            if (err.code === 'Passwort' || err.code === 'Format') {
+                live.gesehen.set(d.key, d.etag);
+                warnung = d.key.endsWith('/staerke.bin') ? 'Die Stärkemeldung des Adapters lässt sich nicht entschlüsseln (anderes Einsatz-Passwort im Adapter).' : liveFehlerText(err);
+                quellen.set(d.key, { von: '?', art: 'fehler', zeit: d.zeit });
+            } else throw err;
+        }
+    }
+    live.quellen.set(id, quellen);
+
+    const basis = live.basis.get(id);
+    const bereiche = new Set();
+    const ergebnis = await DB.aendereWenn(id, (lokal) => {
+        const jetzt = Date.now();
+        let z = liveKlon(lokal);
+        let geaendert = liveStempel(z, basis, jetzt) || !basis;
+        for (const obj of fremd) {
+            if (obj.art === 'stand' && obj.e && String(obj.e.id) === String(id)) {
+                const r = liveZusammen(z, liveBereinige(obj.e));
+                z = r.e;
+                r.bereiche.forEach((b) => bereiche.add(b));
+            } else if (obj.art === 'staerke' && String(obj.id) === String(id)) {
+                const s = liveStaerkeSauber(obj);
+                if (s && (!z.staerke || s.ts > (z.staerke.ts || 0))) { z.staerke = s; bereiche.add('staerke'); }
+            }
+        }
+        if (bereiche.size) { z.geaendert = jetzt; geaendert = true; }
+        return geaendert ? z : null;
+    });
+    const stand = ergebnis || (await DB.hole(id));
+    if (!stand) return warnung;
+    live.basis.set(id, liveKlon(stand));
+
+    // eigenen Stand hochladen, wenn er sich seit dem letzten Mal geändert hat
+    const paket = liveTeil(stand);
+    const pruef = await liveSha(JSON.stringify(paket));
+    if (live.hochgeladen.get(id) !== pruef) {
+        const geraetName = (await DB.einst('geraetename')) || 'iPad';
+        const daten = await liveVerpacke({ v: 1, art: 'stand', von: geraetName, ts: Date.now(), e: paket }, eigen);
+        if (daten.length > LIVE_MAX) warnung = 'Der Einsatz ist zu groß für den Live-Abgleich.';
+        else {
+            await s3Pruefe(await s3Anfrage(cfg, 'PUT', eigen, { body: daten, typ: 'application/octet-stream' }));
+            live.hochgeladen.set(id, pruef);
+        }
+    }
+    if (bereiche.size) liveAnzeigen(id, bereiche);
+    return warnung;
+}
+
+// ---------- Anzeige ----------
+const LIVE_TAB_BEREICHE = {
+    uebersicht: ['staerke', 'alarm', 'wetter'], karte: ['karte', 'wetter'], ablauf: ['ablauf'], as: ['as', 'ablauf'],
+    blatt: ['blatt', 'wetter'], rea: ['blatt'], funk: ['blatt', 'ablauf'], vu: ['blatt'], prot: ['blatt', 'as'],
+};
+
+/** Neue Daten von anderen iPads anzeigen, ohne laufende Eingaben zu stören */
+async function liveAnzeigen(id, bereiche) {
+    const i = einsaetze.findIndex((x) => x.id === id);
+    const neu = await DB.hole(id);
+    if (!neu) return;
+    if (i >= 0) einsaetze[i] = neu;
+    if (!aktuell || aktuell.id !== id) { live.ausstehend = null; return; }
+    const offen = live.ausstehend && live.ausstehend.id === id ? live.ausstehend.bereiche : new Set();
+    for (const b of bereiche || []) offen.add(b);
+    const tab = (location.hash.split('/')[3] || 'uebersicht');
+    // Formularfelder und Zeichnungen in Arbeit nicht überschreiben – dann später
+    const fokus = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && $('#inhalt') && $('#inhalt').contains(document.activeElement);
+    if (fokus || live.beruehrt || document.querySelector('.dlg-hg')) { live.ausstehend = { id, bereiche: offen }; aktuell = { ...neu }; return; }
+    live.ausstehend = null;
+    aktuell = neu;
+    const relevant = [...offen].some((b) => (LIVE_TAB_BEREICHE[tab] || []).includes(b));
+    if (!relevant) return;
+    if (tab === 'uebersicht') {
+        if (offen.has('alarm')) { const y = $('#haupt').scrollTop; zeigeEinsatz(aktuell, tab); $('#haupt').scrollTop = y; return; }
+        if ($('#staerke-box')) $('#staerke-box').outerHTML = staerkeHtml(aktuell);
+        if (offen.has('wetter') && $('#wetter-box')) $('#wetter-box').innerHTML = wetterHtml(aktuell);
+        return;
+    }
+    if (tab === 'karte') { if (live.hooks.karte) live.hooks.karte(aktuell); return; }
+    const y = $('#haupt').scrollTop;
+    zeigeEinsatz(aktuell, tab);
+    $('#haupt').scrollTop = y;
+}
+
+function liveStatusHtml(id) {
+    if (!live.an) return '';
+    const s = live.status;
+    const quellen = [...((live.quellen.get(id) || new Map()).values())].sort((a, b) => b.zeit - a.zeit);
+    const wann = (t) => (t ? `${uhr(t)}:${z2(new Date(t).getSeconds())}` : '–');
+    const ipads = quellen.filter((q) => q.art === 'stand');
+    const staerke = quellen.find((q) => q.art === 'staerke');
+    return `<div class="live-zeile ${s.ok === false ? 'fehler' : (s.ok ? 'ok' : '')}">
+        <b>Live-Abgleich</b> ${s.ok === null ? 'verbindet …' : (s.ok ? `ok, zuletzt ${wann(s.zeit)} Uhr` : esc(s.text))}
+        <div class="klein-text">${ipads.length ? `Mit ${ipads.map((q) => `${esc(q.von)} (${wann(q.zeit)})`).join(', ')}` : 'Noch keine Daten von anderen iPads zu diesem Einsatz.'}${staerke ? ` · Stärkemeldung vom Adapter ${wann(staerke.zeit)}` : ''}</div></div>`;
+}
+
+function liveZeigeStatus() {
+    const b = $('#live-box');
+    if (b && aktuell) b.innerHTML = liveStatusHtml(aktuell.id);
+}
+
+/** Verbindungstest für die Einrichtung: schreiben, auflisten, lesen, löschen */
+async function liveTest(cfg) {
+    const schritte = [];
+    const merke = (t) => { schritte.push(t); };
+    live.schluessel = null;
+    await liveSchluessel(cfg);
+    const key = `v1/test/${live.geraet || 'test'}.bin`;
+    const inhalt = { v: 1, art: 'test', ts: Date.now() };
+    const daten = await liveVerpacke(inhalt, key);
+    await s3Pruefe(await s3Anfrage(cfg, 'PUT', key, { body: daten, typ: 'application/octet-stream' })); merke('Schreiben ok');
+    const liste = await s3Liste(cfg, 'v1/test/');
+    if (!liste.some((x) => x.key === key)) throw new LiveFehler('Liste', 0, 'Datei erscheint nicht in der Liste');
+    merke('Auflisten ok');
+    const r = await s3Pruefe(await s3Anfrage(cfg, 'GET', key));
+    const zurueck = await liveEntpacke(new Uint8Array(await r.arrayBuffer()), key);
+    if (zurueck.ts !== inhalt.ts) throw new LiveFehler('Inhalt', 0, 'Gelesener Inhalt stimmt nicht');
+    merke('Lesen und Entschlüsseln ok');
+    await s3Pruefe(await s3Anfrage(cfg, 'DELETE', key)); merke('Löschen ok');
+    await liveKennungPruefen(cfg); merke('Einsatz-Passwort passt');
+    return schritte;
+}
+
+// Berührungen merken (laufende Striche nicht unterbrechen)
+document.addEventListener('pointerdown', () => { live.beruehrt = true; }, true);
+const liveLos = () => { live.beruehrt = false; if (live.ausstehend) setTimeout(() => live.ausstehend && liveAnzeigen(live.ausstehend.id, null), 400); };
+document.addEventListener('pointerup', liveLos, true);
+document.addEventListener('pointercancel', liveLos, true);
+document.addEventListener('focusout', () => { if (live.ausstehend) setTimeout(() => live.ausstehend && liveAnzeigen(live.ausstehend.id, null), 600); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && live.an) liveTakt(200); });

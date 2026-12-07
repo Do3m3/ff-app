@@ -300,7 +300,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .feld { display: flex; flex-direction: column; gap: 4px; }
 .feld > span { font-size: 13px; color: var(--text2); font-weight: 600; }
 .feld small { color: var(--text2); }
-input[type=text], input[type=time], input:not([type]), textarea, select {
+input[type=text], input[type=time], input[type=password], input:not([type]), textarea, select {
     width: 100%;
     min-height: 44px;
     padding: 9px 12px;
@@ -510,3 +510,17 @@ table.tab input { min-height: 40px; }
 .as-oben { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .as-oben h2 { margin: 0; }
 .as-export { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+
+/* Stärkemeldung und Live-Abgleich */
+.staerke { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.staerke > div { border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; border: 1px solid var(--linie); background: var(--hg); }
+.staerke b { font-size: 30px; line-height: 1.1; }
+.staerke small { color: var(--text2); font-size: 13px; }
+.staerke .ja { border-color: #2e7d32; }
+.staerke .ja b { color: #2e7d32; }
+.staerke .nein { border-color: #c62828; }
+.staerke .nein b { color: #c62828; }
+.live-zeile { border-left: 4px solid var(--linie); padding-left: 10px; }
+.live-zeile.ok { border-left-color: #2e7d32; }
+.live-zeile.fehler { border-left-color: #c62828; }
+.live-zeile.fehler > b { color: #c62828; }

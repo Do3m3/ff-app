@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.9.4';
+const APP_VERSION = '1.10.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -97,6 +97,7 @@ function aendere(fn, sofort) {
             const i = einsaetze.findIndex((x) => x.id === id);
             if (i >= 0) einsaetze[i] = neu;
         }
+        if (neu) liveAnstossen();
         return neu;
     };
     if (sofort) return los();
@@ -194,6 +195,8 @@ function uebersicht(e, el) {
                 ${ohneAao ? `<div class="warnung">${esc(a.aao)}</div>` : ''}
                 ${!a.aao ? '<div class="klein-text">Keine Angabe</div>' : ''}
             </section>
+            ${staerkeHtml(e)}
+            ${live.an ? `<section class="karte-box voll" id="live-box">${liveStatusHtml(e.id)}</section>` : ''}
             <section class="karte-box">
                 <h3>Einsatzort</h3>
                 ${a.so ? `<div class="wert gross">${esc(a.so)}</div>` : (objekt ? `<div class="wert gross">${esc(objekt)}</div>` : '')}
@@ -210,12 +213,44 @@ function uebersicht(e, el) {
             ${box('Hinweise / Sperrungen', punkte(teile(a.hw, /^Hinweis:\s*/)))}
             ${a.gg ? `<section class="karte-box"><h3>Gefahrgut</h3><div class="warnung">${teile(a.gg, /^Gefahrstoff:\s*/).map(esc).join('<br>')}</div></section>` : ''}
             ${box('Alarmierte Einheiten', a.einh ? `<div class="wert">${esc(a.einh)}</div>` : '')}
-            ${box('Rückmeldungen (Stand beim Versand)', a.rm ? `<div class="wert">${esc(a.rm)}</div>` : '')}
             <section class="karte-box" id="wetter-box">${wetterHtml(e)}</section>
         </div>`;
     wetterVerhalten(e);
     const hy = $('[data-hydranten]', el);
     if (hy) hy.onclick = () => oeffneHydranten(lat, lon);
+}
+
+// ---------- Stärkemeldung (Rückmeldungen aus GroupAlarm, vom Adapter) ----------
+function staerkeDaten(e) {
+    if (e.staerke && e.staerke.ts) return { ...e.staerke, quelle: 'live' };
+    const a = e.alarm || {};
+    const m = String(a.rm || '').match(/Komme:\s*(\d+)\s*\|\s*Komme nicht:\s*(\d+)\s*\|\s*Offen:\s*(\d+)/i);
+    if (m) return { ja: Number(m[1]), nein: Number(m[2]), offen: Number(m[3]), ts: a.ts || 0, quelle: 'alarm' };
+    return null;
+}
+function staerkeText(e) {
+    const s = staerkeDaten(e);
+    if (!s) return (e.alarm || {}).rm || '';
+    return `Komme: ${s.ja} | Komme nicht: ${s.nein} | Offen: ${s.offen} (Stand ${uhr(s.ts)} Uhr)`;
+}
+function staerkeHtml(e) {
+    const s = staerkeDaten(e);
+    const roh = (e.alarm || {}).rm;
+    let inhalt;
+    if (s) {
+        inhalt = `<div class="staerke">
+            <div class="ja"><b>${s.ja}</b><small>Komme</small></div>
+            <div class="nein"><b>${s.nein}</b><small>Komme nicht</small></div>
+            <div class="offen"><b>${s.offen}</b><small>Offen</small></div></div>
+            <div class="klein-text mt">${s.quelle === 'live'
+        ? `Stand ${uhr(s.ts)} Uhr, wird laufend vom Adapter aktualisiert${s.test ? ' (Testwerte)' : ''}.`
+        : `Stand beim Versand des Alarms${s.ts ? ` (${uhr(s.ts)} Uhr)` : ''}.${live.an ? '' : ' Laufend aktuell mit dem Live-Abgleich (Einrichtung).'}`}</div>`;
+    } else if (roh) {
+        inhalt = `<div class="wert">${esc(roh)}</div>`;
+    } else {
+        inhalt = '<div class="klein-text">Keine Rückmeldungen übermittelt. Dafür muss im Adapter die Sekundärverbindung eingeschaltet sein.</div>';
+    }
+    return `<section class="karte-box voll" id="staerke-box"><h3>Stärkemeldung (Rückmeldungen GroupAlarm)</h3>${inhalt}</section>`;
 }
 
 // ---------- Wetter an der Einsatzstelle (Open-Meteo, frei, ohne Schlüssel) ----------
@@ -503,7 +538,44 @@ function karteTab(e, el) {
         mitte: 'Auf die Karte tippen: dort liegt der Mittelpunkt für Absperrbereich und Ausbreitungskeule (z. B. Austrittsstelle).',
     };
 
-    const sichere = () => aendere((d) => { d.karte = { ...(d.karte || {}), elemente, ebenen: eb, layer: $('#kartenwahl') ? $('#kartenwahl').value : ebeneId }; return d; }, true);
+    // Speichern schreibt nur die eigenen Änderungen in den frischen Stand (Elemente von anderen iPads bleiben erhalten)
+    let geladen = JSON.parse(JSON.stringify(elemente)), ebGeladen = JSON.stringify(eb);
+    const mitId = (liste) => (liste || []).map((x) => (x.id ? x : { ...x, id: neueId() }));
+    const sichere = () => {
+        const vorher = new Map(geladen.map((x) => [x.id, JSON.stringify(x)]));
+        const ids = new Set(elemente.map((x) => x.id));
+        const weg = new Set([...vorher.keys()].filter((id) => !ids.has(id)));
+        const neu = elemente.filter((x) => vorher.get(x.id) !== JSON.stringify(x)).map((x) => JSON.parse(JSON.stringify(x)));
+        const ebNeu = JSON.stringify(eb) !== ebGeladen;
+        const layer = $('#kartenwahl') ? $('#kartenwahl').value : ebeneId;
+        return aendere((d) => {
+            const k = d.karte || {};
+            const frisch = (k.elemente || []).filter((x) => x.id && !weg.has(x.id));
+            const aus = frisch.map((x) => neu.find((y) => y.id === x.id) || x);
+            for (const x of neu) if (!frisch.some((y) => y.id === x.id)) aus.push(x);
+            d.karte = { ...k, elemente: aus, ebenen: ebNeu || !k.ebenen ? JSON.parse(JSON.stringify(eb)) : k.ebenen, layer };
+            return d;
+        }, true).then((r) => {
+            if (r && r.karte) {
+                // Elemente anderer iPads übernehmen (die eigenen Objekte bleiben, damit Verschieben und Ändern weiter greifen)
+                const dbIds = (r.karte.elemente || []).map((x) => x.id).sort().join('|');
+                const hierIds = elemente.map((x) => x.id).sort().join('|');
+                if (dbIds !== hierIds && zeiger === null) { elemente = mitId(r.karte.elemente); zeichneAlles(); }
+                geladen = JSON.parse(JSON.stringify(elemente));
+                if (JSON.stringify(normEbenen(r.karte.ebenen)) !== JSON.stringify(eb)) { eb = normEbenen(r.karte.ebenen); zeichneEbenen(); }
+                ebGeladen = JSON.stringify(eb);
+            }
+            return r;
+        });
+    };
+    // Neue Daten von anderen iPads (Live-Abgleich): Karte neu zeichnen, ohne Ausschnitt und Werkzeug zu ändern
+    live.hooks.karte = (neuE) => {
+        if (!box.isConnected || zeiger !== null) return;
+        elemente = mitId(neuE.karte && neuE.karte.elemente); geladen = JSON.parse(JSON.stringify(elemente));
+        eb = normEbenen(neuE.karte && neuE.karte.ebenen); ebGeladen = JSON.stringify(eb);
+        zeichneAlles(); zeichneEbenen();
+        if (!$('#ebenen-panel').hidden) ebenenPanel();
+    };
     const ebMitte = () => eb.mitte || (hatOrt ? mitte : null);
 
     const textAendern = (id) => {
@@ -2175,9 +2247,19 @@ async function zeichenblatt(el) {
     let farbe = ZB_FARBEN[0], breite = 1.6, radierer = false, fingerAn = finger;
     const verlaufStack = [];
     const striche = () => (aktuell.zeichnung || {});
+    // nur die eigenen Änderungen schreiben: Striche von anderen iPads (Live-Abgleich) bleiben erhalten
     const sichere = (seite, liste) => {
+        const alt = (aktuell.zeichnung || {})[seite] || [];
+        const neuIds = new Set(liste.map((x) => x.id)), altIds = new Set(alt.map((x) => x.id));
+        const weg = new Set(alt.filter((x) => !neuIds.has(x.id)).map((x) => x.id));
+        const dazu = liste.filter((x) => !altIds.has(x.id));
         aktuell.zeichnung = { ...(aktuell.zeichnung || {}), [seite]: liste };
-        return aendere((d) => { d.zeichnung = { ...(d.zeichnung || {}), [seite]: liste }; return d; }, true);
+        return aendere((d) => {
+            const frisch = ((d.zeichnung || {})[seite] || []).filter((x) => !weg.has(x.id));
+            const da = new Set(frisch.map((x) => x.id));
+            d.zeichnung = { ...(d.zeichnung || {}), [seite]: [...frisch, ...dazu.filter((x) => !da.has(x.id))] };
+            return d;
+        }, true);
     };
 
     const flaechen = $$('.zb-flaeche', sec);
@@ -2840,7 +2922,7 @@ async function erstellePdf(e) {
     zeile('Löschwasser', teile(a.lw, /^Löschwasserversorgung:\s*/).join('\n')); zeile('Ansprechpartner Löschwasser', a.lwap);
     zeile('Anfahrt', teile(a.anf, /^Anfahrtsweg:\s*/).join('\n')); zeile('Bereitstellungsraum', teile(a.br, /^Bereitstellungsraum:\s*/).join('\n'));
     zeile('Hinweise', teile(a.hw, /^Hinweis:\s*/).join('\n')); zeile('Gefahrgut', teile(a.gg, /^Gefahrstoff:\s*/).join('\n'));
-    zeile('Rückmeldungen', a.rm);
+    zeile('Rückmeldungen', staerkeText(e));
     if (reaAusgefuellt(e)) zeile('Reanimation', 'Protokoll mit Patientendaten wurde separat erstellt (Reiter Reanimation).');
     if (protAusgefuellt(e)) zeile('Einsatzprotokoll', 'Verbrauchsmaterial, Fahrten, Defekte und Vorkommnisse im separaten Einsatzprotokoll (Reiter Protokoll).');
     zeile('Koordinaten', a.lat && a.lon ? `${a.lat}, ${a.lon}  (UTM ${utmText(a.lat, a.lon)})` : '');
@@ -3079,6 +3161,7 @@ async function zeigeEinrichtung() {
     const pushGeht = 'PushManager' in window && 'serviceWorker' in navigator;
     const code = abo ? JSON.stringify({ endpoint: abo.endpoint, keys: abo.toJSON().keys }) : '';
     const aboGeaendert = await DB.einst('aboGeaendert');
+    const lc = (await DB.einst('live')) || {};
 
     $('#haupt').innerHTML = `<div class="kopf"><div class="zeile"><a class="knopf zweit klein zurueck" href="#/">${LISTE_KNOPF}</a><div class="titel"><h1>Einrichtung</h1><div class="unter">Version ${APP_VERSION}</div></div></div><div style="height:10px"></div></div>
     <div class="inhalt schritte">
@@ -3145,6 +3228,22 @@ async function zeigeEinrichtung() {
             </div>
             <p class="klein-text">Einsatzdaten enthalten personenbezogene Angaben (Adressen, Ansprechpartner). Sie bleiben nur auf diesem iPad. Bitte das iPad mit Code oder Face ID sichern.</p>
         </section>
+        <section class="karte-box" id="l-box">
+            <h2>Live-Abgleich zwischen den iPads (Test)</h2>
+            <p>Gleicht offene Einsätze alle paar Sekunden mit den anderen iPads ab: Karte, Ablauf, Kräfte, Arbeitsblatt, Atemschutz, Funk, VU und Protokoll. Dazu kommt laufend die Stärkemeldung vom Adapter. Das funktioniert, solange die App geöffnet ist. Alles wird auf dem iPad verschlüsselt, bevor es in den Speicher geht. Fotos werden nicht übertragen.</p>
+            <div class="formular mt">
+                <div class="feld"><span>Live-Abgleich</span><div class="chips"><button type="button" class="chip${lc.an ? ' an' : ''}" id="l-an">Eingeschaltet</button></div>
+                    <small>Standardmäßig aus. Ausgeschaltet arbeitet das iPad wie bisher für sich.</small></div>
+                <label class="feld"><span>Standort</span><select id="l-ort">${LIVE_ORTE.map(([k, l]) => `<option value="${k}" ${(lc.ort || 'fsn1') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+                <label class="feld"><span>Bucket-Name</span><input id="l-bucket" value="${esc(lc.bucket || '')}" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+                <label class="feld"><span>Access Key</span><input id="l-ak" type="password" value="${esc(lc.ak || '')}" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+                <label class="feld"><span>Secret Key</span><input id="l-sk" type="password" value="${esc(lc.sk || '')}" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+                <label class="feld ganz"><span>Einsatz-Passwort (auf allen iPads und im Adapter gleich)</span><input id="l-pw" type="password" value="${esc(lc.pw || '')}" autocapitalize="off" autocomplete="new-password" spellcheck="false">
+                    <small>Mindestens 12 Zeichen. Damit wird verschlüsselt. Es bleibt auf diesem iPad und wird nie übertragen.</small></label>
+            </div>
+            <div class="reihe mt"><button class="knopf" id="l-speichern">Speichern</button><button class="knopf zweit" id="l-test">Verbindung testen</button></div>
+            <p class="klein-text" id="l-status">${live.an ? (live.status.ok === false ? esc(live.status.text) : 'Eingeschaltet.') : 'Ausgeschaltet.'}</p>
+        </section>
         <section class="karte-box">
             <h2>Vorlage Arbeitsblatt (zum Zeichnen)</h2>
             ${tresor ? `<div class="info" style="margin:8px 0">Für eure iPads liegt eine geschützte Vorlage bereit. Zugangswort eingeben, dann ist das Arbeitsblatt auf diesem iPad.</div>
@@ -3197,6 +3296,43 @@ async function zeigeEinrichtung() {
             else toast('Teilen wird nicht unterstützt – bitte kopieren');
         };
     }
+    // Live-Abgleich
+    let liveAn = !!lc.an;
+    const liveFelderLesen = () => ({ an: liveAn, ort: $('#l-ort').value, bucket: $('#l-bucket').value.trim().toLowerCase(), ak: $('#l-ak').value.trim(), sk: $('#l-sk').value.trim(), pw: $('#l-pw').value });
+    const liveFehltWas = (c) => {
+        if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(c.bucket)) return 'Bucket-Name fehlt oder ist ungültig (nur Kleinbuchstaben, Ziffern und Bindestriche).';
+        if (!c.ak || !c.sk) return 'Access Key und Secret Key eintragen.';
+        if (String(c.pw).length < 12) return 'Das Einsatz-Passwort muss mindestens 12 Zeichen haben.';
+        return '';
+    };
+    const liveSpeichern = async () => {
+        const c = liveFelderLesen();
+        const fehlt = c.an ? liveFehltWas(c) : '';
+        if (fehlt) { liveAn = false; c.an = false; $('#l-an').classList.remove('an'); alert(fehlt); }
+        await DB.setzeEinst('live', c);
+        await liveStarte();
+        $('#l-box').classList.toggle('ok', live.an);
+        $('#l-status').textContent = live.an ? 'Eingeschaltet. Offene Einsätze werden abgeglichen.' : 'Ausgeschaltet.';
+        toast(live.an ? 'Live-Abgleich eingeschaltet' : 'Live-Abgleich gespeichert (aus)');
+    };
+    $('#l-an').onclick = async () => { liveAn = !liveAn; $('#l-an').classList.toggle('an', liveAn); await liveSpeichern(); };
+    $('#l-speichern').onclick = liveSpeichern;
+    $('#l-test').onclick = async () => {
+        const c = liveFelderLesen();
+        const fehlt = liveFehltWas(c);
+        if (fehlt) { $('#l-status').textContent = fehlt; return; }
+        const k = $('#l-test');
+        k.disabled = true; $('#l-status').textContent = 'Test läuft …';
+        try {
+            const schritte = await liveTest(c);
+            $('#l-status').textContent = `Verbindung in Ordnung: ${schritte.join(', ')}.`;
+        } catch (err) {
+            $('#l-status').textContent = `Test fehlgeschlagen. ${liveFehlerText(err)}`;
+            if (err.code === 'Passwort' && confirm('Das Einsatz-Passwort passt nicht zur Prüfdatei im Speicher (angelegt vom ersten eingerichteten iPad).\n\nNur wenn DIESES Passwort das richtige ist (z. B. nach einem Passwortwechsel): Prüfdatei neu anlegen? Alle anderen iPads und der Adapter brauchen dann dasselbe Passwort.')) {
+                try { await liveKennungPruefen(c, true); $('#l-status').textContent = 'Prüfdatei mit diesem Einsatz-Passwort neu angelegt.'; } catch (e2) { $('#l-status').textContent = liveFehlerText(e2); }
+            }
+        } finally { k.disabled = false; live.schluessel = null; live.kennungOk = false; }
+    };
     $('#e-name').oninput = (ev) => DB.setzeEinst('geraetename', ev.target.value);
     $('#e-aufb').onchange = (ev) => DB.setzeEinst('aufbewahrungTage', Number(ev.target.value));
     $('#e-beispiel').onclick = async () => {
@@ -3415,6 +3551,7 @@ async function start() {
     await aufraeumen().catch(() => {});
     fieldMapsLink = (await DB.einst('fieldMaps')) || '';
     await nachholen();
+    await liveStarte().catch((err) => console.warn('Live-Abgleich:', err));
     zeigeRolle();
     setzeDesign((await DB.einst('design')) || 'auto');
     await ladeListe();

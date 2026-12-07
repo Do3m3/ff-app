@@ -52,6 +52,15 @@ const DB = (() => {
             await req2p(s.put(neu));
             return neu;
         }),
+        /** Wie aendere, schreibt aber nur, wenn fn einen neuen Stand liefert (null = nichts geändert). */
+        aendereWenn: (id, fn) => tx('einsaetze', 'readwrite', async (s) => {
+            const alt = await req2p(s.get(id));
+            if (!alt) return null;
+            const neu = fn(alt);
+            if (!neu) return null;
+            await req2p(s.put(neu));
+            return neu;
+        }),
         fotos: (einsatz) => tx('fotos', 'readonly', (s) => req2p(s.index('einsatz').getAll(einsatz))),
         speichereFoto: (f) => tx('fotos', 'readwrite', (s) => req2p(s.put(f))),
         loescheFoto: (id) => tx('fotos', 'readwrite', (s) => req2p(s.delete(id))),
