@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.22.2';
+const APP_VERSION = '1.22.3';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -1520,7 +1520,7 @@ function sendeEinsatzbericht(e, pdf) {
     navigator.clipboard.writeText(daten).then(() => {
         berichtBereit(url, pdf.name);
         starteApp(url);
-    }, (err) => alert(`Der Bericht konnte nicht in die Zwischenablage gelegt werden (${err && err.message ? err.message : 'abgelehnt'}). Bitte „Einsatzberichte“ noch einmal antippen.`));
+    }, (err) => alert(`Der Bericht konnte nicht in die Zwischenablage gelegt werden (${err && err.message ? err.message : 'abgelehnt'}). Bitte „An Einsatzberichte senden“ noch einmal antippen.`));
 }
 function berichtBereit(url, name) {
     const alt = $('#teilen-bereit');
@@ -3022,12 +3022,12 @@ async function mehr(e, el) {
             <div id="pdf-fertig" hidden class="mt">
                 <p class="klein-text" id="pdf-name"></p>
                 <div class="reihe">
-                    <button class="knopf" id="pdf-berichte">Einsatzberichte</button>
+                    <button class="knopf" id="pdf-berichte">An Einsatzberichte senden</button>
                     <button class="knopf zweit" id="pdf-mail">Per Mail senden</button>
                     <button class="knopf zweit" id="pdf-ansehen">Ansehen</button>
                     <button class="knopf zweit" id="pdf-teilen">Teilen / Speichern / Drucken</button>
                 </div>
-                <p class="klein-text">„Einsatzberichte“ erstellt über einen Kurzbefehl die Mail an ${appStart.berichtAn ? `<b>${esc(appStart.berichtAn)}</b>` : 'die in der Einrichtung hinterlegte Adresse'} mit Betreff und PDF. „Per Mail senden“ öffnet das Teilen-Menü mit vorbereitetem Text; dort <b>Mail</b> antippen und den Empfänger eintragen.</p>
+                <p class="klein-text">„An Einsatzberichte senden“ erstellt über einen Kurzbefehl die Mail an ${appStart.berichtAn ? `<b>${esc(appStart.berichtAn)}</b>` : 'die in der Einrichtung hinterlegte Adresse'} mit Betreff und PDF. „Per Mail senden“ öffnet das Teilen-Menü mit vorbereitetem Text; dort <b>Mail</b> antippen und den Empfänger eintragen.</p>
             </div>
         </section>
         <section class="karte-box">
@@ -3600,7 +3600,7 @@ async function zeigeEinrichtung() {
                 <label class="feld"><span>Name des Kurzbefehls für Gefahrgut</span><input id="e-gg-kurz" value="${esc(appStart.ggKurz || '')}" placeholder="z. B. Gefahrgut" autocomplete="off">
                     <small>Kurzbefehl mit der Aktion „App öffnen“ → eure Gefahrgut-App. Wird im Arbeitsblatt unter Gefahrgut und auf der Übersicht in der Kachel Gefahrgut geöffnet; UN-Nummer und Stoffname kommen in die Zwischenablage. Leer = beim Antippen erscheint eine Anleitung.</small></label>
                 <label class="feld"><span>E-Mail-Adresse für Einsatzberichte</span><input id="e-bericht-an" type="email" value="${esc(appStart.berichtAn || '')}" placeholder="z. B. berichte@feuerwehr-reken.de" autocomplete="off" autocapitalize="off" spellcheck="false">
-                    <small>Empfänger für den Knopf „Einsatzberichte“ im Reiter Export. Mehrere Empfänger mit Komma trennen geht nicht – dafür eine Verteiler-Adresse nehmen.</small></label>
+                    <small>Empfänger für den Knopf „An Einsatzberichte senden“ im Reiter Export. Mehrere Empfänger mit Komma trennen geht nicht – dafür eine Verteiler-Adresse nehmen.</small></label>
                 <label class="feld"><span>Name des Kurzbefehls für Einsatzberichte</span><input id="e-bericht-kurz" value="${esc(appStart.berichtKurz || '')}" placeholder="z. B. Einsatzbericht senden" autocomplete="off">
                     <small>Kurzbefehl, der aus Adresse, Betreff und PDF die Mail erstellt. Leer = beim Antippen erscheint die Anleitung.</small></label>
                 <div class="feld"><span>Gefahrgut-Kachel</span><div class="chips"><button type="button" class="chip${appStart.ggStichwort ? ' an' : ''}" id="e-gg-sw">Bei Stichwort GSG immer anzeigen</button></div>
