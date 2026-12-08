@@ -1,9 +1,16 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.24.0';
+const APP_VERSION = '1.25.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
+// Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
+const SCHNELLMELDUNGEN = [
+    { t: 'Lage erkundet' }, { t: 'Menschenrettung eingeleitet' }, { t: 'Person(en) gerettet' }, { t: 'Wasserversorgung sichergestellt' },
+    { t: 'Angriffstrupp vor' }, { t: 'Wohnungstür gewaltsam geöffnet' }, { t: 'Wohnungstür mittels Ziehfix geöffnet' }, { t: 'Lüftungsmaßnahmen eingeleitet' },
+    { t: 'Feuer unter Kontrolle' }, { t: 'Feuer aus' }, { t: 'Nachforderung', frage: 'Was wird nachgefordert?' }, { t: 'Bereitstellungsraum', frage: 'Wo ist der Bereitstellungsraum?' },
+    { t: 'Einsatzstelle übergeben', frage: 'An wen übergeben (z. B. Polizei)?' }, { t: 'Einsatzende / Rückfahrt' },
+];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
 const LISTE_KNOPF = '<span class="schmal">‹ Liste</span><span class="breit">☰ Einsätze</span>';
 const KARTEN_TEXTE = ['EL', 'BR', 'Hydrant', 'Wasserentnahme', 'Gefahr', 'Absperrung', 'Sammelplatz', 'Patientenablage', 'Atemschutz'];
@@ -207,6 +214,44 @@ function ggKachelHtml(a) {
         <div class="reihe mt"><button type="button" class="knopf" data-gg-app>Gefahrgut-App öffnen</button></div></section>`;
 }
 
+// ---------- Unwetterwarnungen des DWD (über Bright Sky), in der Einrichtung einschaltbar ----------
+const DWD_REKEN = { lat: 51.828, lon: 7.04 };
+const dwdCache = new Map(); // Ort → { zeit, warnungen }
+async function dwdWarnungen(lat, lon) {
+    const key = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+    const c = dwdCache.get(key);
+    if (c && Date.now() - c.zeit < 10 * 60 * 1000) return c.warnungen;
+    const r = await fetch(`https://api.brightsky.dev/alerts?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    const jetzt = Date.now();
+    const warnungen = (Array.isArray(j.alerts) ? j.alerts : [])
+        .filter((w) => w && (!w.expires || Date.parse(w.expires) > jetzt))
+        .map((w) => ({ titel: String(w.headline_de || w.event_de || w.headline_en || 'Warnung').slice(0, 200), text: String(w.description_de || '').slice(0, 600), stufe: String(w.severity || '').toLowerCase(), von: Date.parse(w.onset || w.effective || '') || 0, bis: Date.parse(w.expires || '') || 0 }));
+    dwdCache.set(key, { zeit: jetzt, warnungen });
+    return warnungen;
+}
+function dwdHtml(warnungen) {
+    if (!warnungen.length) return '';
+    const farbe = { minor: 'gelb', moderate: 'orange', severe: 'rot', extreme: 'violett' };
+    const zeit = (t) => (t ? `${datum(t)} ${uhr(t)}` : '');
+    return `<section class="karte-box dwd">
+        <h3>Unwetterwarnung</h3>
+        ${warnungen.map((w) => `<div class="dwd-w dwd-${farbe[w.stufe] || 'gelb'}"><b>${esc(w.titel)}</b>${w.von || w.bis ? `<div class="klein-text">${w.von ? `ab ${esc(zeit(w.von))}` : ''}${w.bis ? ` bis ${esc(zeit(w.bis))}` : ''}</div>` : ''}${w.text ? `<div>${esc(w.text)}</div>` : ''}</div>`).join('')}
+        <div class="klein-text mt">Quelle: Daten des Deutschen Wetterdienstes über Bright Sky, ohne Gewähr. Verbindlich sind die Warnungen auf dwd.de bzw. in der WarnWetter-App.</div></section>`;
+}
+async function zeigeDwd(e) {
+    if (!(await DB.einst('dwdAn'))) return;
+    const a = e.alarm || {};
+    const lat = parseFloat(a.lat), lon = parseFloat(a.lon);
+    const ort = Number.isFinite(lat) && Number.isFinite(lon) ? { lat, lon } : DWD_REKEN;
+    try {
+        const w = await dwdWarnungen(ort.lat, ort.lon);
+        const x = $('#dwd-box');
+        if (x) x.innerHTML = dwdHtml(w);
+    } catch (err) { /* ohne Netz: keine Anzeige */ }
+}
+
 function uebersicht(e, el) {
     const a = e.alarm || {};
     const aao = aaoListe(a.aao);
@@ -220,6 +265,7 @@ function uebersicht(e, el) {
     el.innerHTML = `
         ${a.gk ? '<div class="info mt" style="margin:0 0 12px">Einige lange Texte wurden für die Übertragung gekürzt (mit … markiert).</div>' : ''}
         ${e.test ? '<div class="info" style="margin:0 0 12px">Test-Einsatz – kein echter Alarm.</div>' : ''}
+        <div id="dwd-box"></div>
         <div class="raster">
             <section class="karte-box voll">
                 <h3>Ausrückefolge (AAO)</h3>
@@ -255,6 +301,7 @@ function uebersicht(e, el) {
     wetterVerhalten(e);
     const hy = $('[data-hydranten]', el);
     if (hy) hy.onclick = () => oeffneHydranten(lat, lon);
+    zeigeDwd(e);
     const gg = $('[data-gg-app]', el);
     if (gg) gg.onclick = () => oeffneGefahrgut(e);
 }
@@ -1021,6 +1068,7 @@ function ablauf(e, el) {
     const jetztHM = () => { const n = new Date(); return `${z2(n.getHours())}:${z2(n.getMinutes())}`; };
     const chips = (gruppe, liste, mehrfach) => `<div class="chips">${liste.map((o) => `<button type="button" class="chip" data-fk-${mehrfach ? 'mehr' : 'wahl'}="${gruppe}" data-wert="${esc(o)}">${esc(o)}</button>`).join('')}</div>`;
     el.innerHTML = `
+        <div id="schnell-box"></div>
         <section class="karte-box fk" id="fk-form">
             <div class="reihe" style="justify-content:space-between"><h3 style="margin:0">Führungskreislauf – neuer Durchlauf</h3>
                 <label class="reihe klein-text">Uhrzeit <input type="time" id="fk-zeit" value="${jetztHM()}" style="width:auto"></label></div>
@@ -1113,6 +1161,11 @@ function ablauf(e, el) {
     };
     zeigeChips(); zeigeVorgang(); zeigeNotizen(); zeigeKraefte(); zeigeProtokoll();
 
+    DB.einst('schnellAn').then((an) => {
+        const x = $('#schnell-box', el);
+        if (an && x) x.innerHTML = `<section class="karte-box schnell"><h3>Schnellmeldungen</h3><div class="chips">${SCHNELLMELDUNGEN.map((m, i) => `<button type="button" class="chip" data-sm="${i}">${esc(m.t)}${m.frage ? ' …' : ''}</button>`).join('')}</div>
+            <p class="klein-text" style="margin-bottom:0">Ein Tipp: Eintrag mit aktueller Uhrzeit unter Rückmeldungen/Notizen, im Einsatzbericht und auf allen iPads.</p></section>`;
+    });
     el.addEventListener('click', async (ev) => {
         const b = ev.target.closest('button, input[type=checkbox]');
         if (!b) return;
@@ -1154,6 +1207,21 @@ function ablauf(e, el) {
             const id = b.dataset.del;
             await aendere((d) => { d.vorgang = (d.vorgang || []).filter((x) => x.id !== id); return d; }, true);
             zeigeVorgang(); zeigeNotizen();
+        }
+        if (b.dataset.sm !== undefined) {
+            const m = SCHNELLMELDUNGEN[Number(b.dataset.sm)];
+            if (!m) return;
+            let text = m.t;
+            if (m.frage) {
+                const z = prompt(m.frage, '');
+                if (z === null) return;
+                if (z.trim()) text = `${m.t}: ${z.trim().slice(0, 200)}`;
+            }
+            const x = { id: neueId(), typ: 'notiz', zeit: jetztHM(), text };
+            await aendere((d) => { d.vorgang = [...(d.vorgang || []), x]; return d; }, true);
+            toast(`${x.zeit} Uhr: ${text}`);
+            zeigeNotizen();
+            return;
         }
         if (b.dataset.schnell) {
             const t = $('#n-text');
@@ -1863,6 +1931,27 @@ function truppZustand(t, minutenAlle, jetzt) {
     return { text, farbe: 'gruen', hinweise: [], werte: p.werte };
 }
 
+// ---------- Atemschutz: Reiter blinkt bei Erinnerung/Warnung – nur auf dem iPad, das die Überwachung führt ----------
+// „Überwacht hier“ = auf diesem iPad wurde im Reiter Atemschutz etwas eingetragen (nur lokal, wird nicht abgeglichen)
+function asHierLesen() { try { return JSON.parse(localStorage.getItem('ffrAsHier') || '{}'); } catch (err) { return {}; } }
+function asHierMerken(id) {
+    const m = asHierLesen();
+    m[id] = Date.now();
+    for (const k of Object.keys(m)) if (Date.now() - m[k] > 7 * 86400000) delete m[k];
+    try { localStorage.setItem('ffrAsHier', JSON.stringify(m)); } catch (err) { /* egal */ }
+}
+function asWarnungAktiv(e) {
+    const as = normAs(e.atemschutz), jetzt = Date.now();
+    return as.trupps.some((t) => t.start && !t.ende && truppZustand(t, as.minuten, jetzt).hinweise.length > 0);
+}
+setInterval(() => {
+    if (document.hidden || !aktuell) return;
+    const a = $('.reiter a[href$="/as"]');
+    if (!a) return;
+    const an = !a.classList.contains('aktiv') && !!asHierLesen()[aktuell.id] && asWarnungAktiv(aktuell);
+    a.classList.toggle('blinkt', an);
+}, 1000);
+
 let asTon = null;
 function piep() {
     try {
@@ -1930,6 +2019,7 @@ async function asTab(e, el) {
     let asPdf = null;
     const trupp = (x, id) => x.trupps.find((t) => t.id === id);
     const speichere = async (fn, text) => {
+        asHierMerken(aktuell.id);
         await aendere((d) => {
             const x = normAs(d.atemschutz);
             x.ueberwacher = as.ueberwacher;
@@ -3688,6 +3778,10 @@ async function zeigeEinrichtung() {
                     <small>Empfänger für den Knopf „An Einsatzberichte senden“ im Reiter Export. Mehrere Empfänger mit Komma trennen geht nicht – dafür eine Verteiler-Adresse nehmen.</small></label>
                 <label class="feld"><span>Name des Kurzbefehls für Einsatzberichte</span><input id="e-bericht-kurz" value="${esc(appStart.berichtKurz || '')}" placeholder="z. B. Einsatzbericht senden" autocomplete="off">
                     <small>Kurzbefehl, der aus Adresse, Betreff und PDF die Mail erstellt. Leer = beim Antippen erscheint die Anleitung.</small></label>
+                <div class="feld"><span>Unwetterwarnungen (DWD)</span><div class="chips"><button type="button" class="chip${(await DB.einst('dwdAn')) ? ' an' : ''}" id="e-dwd">Auf der Übersicht anzeigen</button></div>
+                    <small>Zeigt geltende Warnungen des Deutschen Wetterdienstes für den Einsatzort (sonst Reken) oben auf der Übersicht. Daten über Bright Sky, ohne Gewähr; nur mit Internet.</small></div>
+                <div class="feld"><span>Schnellmeldungen im Ablauf</span><div class="chips"><button type="button" class="chip${(await DB.einst('schnellAn')) ? ' an' : ''}" id="e-schnell">Knöpfe anzeigen</button></div>
+                    <small>Oben im Reiter Ablauf: ein Tipp, und die Meldung steht mit Uhrzeit im Ablauf, im Einsatzbericht und auf allen iPads.</small></div>
                 <div class="feld"><span>Karten offline (Reken und Umgebung)</span><div id="e-offline">${offlineHtml(await offlineStand())}</div></div>
                 <div class="feld"><span>Gefahrgut-Kachel</span><div class="chips"><button type="button" class="chip${appStart.ggStichwort ? ' an' : ''}" id="e-gg-sw">Bei Stichwort GSG immer anzeigen</button></div>
                     <small>Eingeschaltet: Enthält das Stichwort „GSG“, erscheint auf der Übersicht die Kachel Gefahrgut mit dem Knopf zur Gefahrgut-App – auch wenn im Alarm keine UN-Nummer steht. Ausgeschaltet: Kachel nur, wenn der Adapter eine UN-Nummer aus der Gefahrgut-Liste erkannt hat.</small></div>
@@ -3851,6 +3945,9 @@ async function zeigeEinrichtung() {
     $('#e-gg-kurz').onchange = appStartSichern;
     $('#e-bericht-an').onchange = appStartSichern;
     $('#e-bericht-kurz').onchange = appStartSichern;
+    for (const [id, key] of [['#e-dwd', 'dwdAn'], ['#e-schnell', 'schnellAn']]) {
+        $(id).onclick = async () => { const an = !$(id).classList.contains('an'); await DB.setzeEinst(key, an); $(id).classList.toggle('an', an); };
+    }
     const offNeu = async () => { const x = $('#e-offline'); if (x) { x.innerHTML = offlineHtml(await offlineStand()); offlineFortschritt(); } };
     $('#e-offline').addEventListener('click', async (ev) => {
         const st = (await DB.einst('offlineKarten')) || {};

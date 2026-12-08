@@ -557,3 +557,11 @@ table.tab input { min-height: 40px; }
 .reiter a.blinkt { -webkit-animation: reiter-blinkt 1s linear infinite; animation: reiter-blinkt 1s linear infinite; color: var(--rot); border-radius: 8px 8px 0 0; will-change: background-color; }
 .kamera-platz { height: 84px; }
 .gg-app { padding: 4px 16px 0; }
+
+/* Unwetterwarnung DWD */
+.dwd { margin-bottom: 12px; }
+.dwd-w { border-left: 6px solid #f9a825; background: rgba(249, 168, 37, .12); padding: 8px 12px; border-radius: 6px; margin-top: 8px; }
+.dwd-orange { border-left-color: #ef6c00; background: rgba(239, 108, 0, .12); }
+.dwd-rot { border-left-color: #c62828; background: rgba(198, 40, 40, .12); }
+.dwd-violett { border-left-color: #6a1b9a; background: rgba(106, 27, 154, .12); }
+.schnell .chips .chip { min-height: 44px; }
