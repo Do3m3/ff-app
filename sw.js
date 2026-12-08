@@ -1,7 +1,7 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-08-03';
+const VERSION = 'ffr-2026-12-08-04';
 const APP = [
     './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './live.js', './manifest.webmanifest',
     './icon-192.png', './icon-512.png', './apple-touch-icon.png',

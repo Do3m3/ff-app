@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.22.1';
+const APP_VERSION = '1.22.2';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -1514,7 +1514,7 @@ function sendeEinsatzbericht(e, pdf) {
     if (!pdf || !pdf.b64 || !navigator.clipboard) { toast('PDF noch nicht bereit – bitte neu erstellen'); return; }
     const { betreff, text } = berichtMailText(e);
     const daten = JSON.stringify({ an, betreff, text, name: pdf.name, pdf: pdf.b64 });
-    const url = `${kurzbefehlUrl(appStart.berichtKurz)}&input=clipboard`;
+    const url = kurzbefehlUrl(appStart.berichtKurz); // der Kurzbefehl holt sich den Bericht selbst aus der Zwischenablage
     // Erst wenn der Bericht sicher in der Zwischenablage liegt, den Kurzbefehl starten.
     // Bleibt iPadOS dabei stehen, startet der Knopf in der Leiste den Kurzbefehl von Hand.
     navigator.clipboard.writeText(daten).then(() => {
