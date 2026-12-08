@@ -552,7 +552,8 @@ table.tab input { min-height: 40px; }
 .kamera-knopf:active { transform: scale(.94); }
 
 /* Neue Fotos von anderen iPads */
-@keyframes reiter-blinkt { 0%, 100% { background: transparent; } 50% { background: rgba(198, 40, 40, .22); } }
-.reiter a.blinkt { animation: reiter-blinkt 1.2s ease-in-out infinite; color: var(--rot); border-radius: 8px 8px 0 0; }
+/* neues Foto von einem anderen iPad: Reiter blinkt deutlich (rot hinterlegt mit weißer Schrift im Wechsel) */
+@keyframes reiter-blinkt { 0%, 45% { background-color: var(--rot); color: #fff; } 55%, 100% { background-color: transparent; color: var(--rot); } }
+.reiter a.blinkt { -webkit-animation: reiter-blinkt 1s linear infinite; animation: reiter-blinkt 1s linear infinite; color: var(--rot); border-radius: 8px 8px 0 0; will-change: background-color; }
 .kamera-platz { height: 84px; }
 .gg-app { padding: 4px 16px 0; }
