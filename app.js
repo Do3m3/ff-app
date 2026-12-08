@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.21.0';
+const APP_VERSION = '1.22.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -1486,6 +1486,62 @@ function oeffneGefahrgut(e) {
     if (appStart.ggKurz) return starteApp(kurzbefehlUrl(appStart.ggKurz));
     kurzbefehlHilfe('Gefahrgut', 'e-gg-kurz', null, 'die Gefahrgut-App');
 }
+/** Betreff und Text der Mail zum Einsatzbericht */
+function berichtMailText(e) {
+    const a = e.alarm || {};
+    const betreff = `Einsatzbericht ${a.sw || ''} vom ${datum(e.angelegt)}`.replace(/\s+/g, ' ').trim();
+    const text = [`${betreff}, ${uhr(e.angelegt)} Uhr`, a.enr ? `Einsatznummer ${a.enr}` : '', a.adr ? `Einsatzort: ${a.so ? `${a.so}, ` : ''}${a.adr}` : '', '', 'Der Bericht ist als PDF angehängt.'].filter((x, i) => x || i === 3).join('\n');
+    return { betreff, text };
+}
+function blobBase64(blob) {
+    return new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(String(r.result).replace(/^data:[^,]*,/, ''));
+        r.onerror = () => rej(r.error);
+        r.readAsDataURL(blob);
+    });
+}
+const MAIL_OK = (t) => /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(t);
+/**
+ * Einsatzbericht per Kurzbefehl an die feste Adresse: Adresse, Betreff, Text, Dateiname und das PDF (Base64)
+ * kommen als JSON in die Zwischenablage, dann wird der Kurzbefehl gestartet. Er baut daraus die Mail
+ * und leert am Ende die Zwischenablage.
+ */
+function sendeEinsatzbericht(e, pdf) {
+    const an = String(appStart.berichtAn || '').trim();
+    if (!an || !MAIL_OK(an)) return berichtHilfe(an ? 'Die E-Mail-Adresse für Einsatzberichte in der Einrichtung ist ungültig.' : 'In der Einrichtung ist noch keine E-Mail-Adresse für Einsatzberichte eingetragen.', 'e-bericht-an');
+    if (!appStart.berichtKurz) return berichtHilfe('', 'e-bericht-kurz');
+    if (!pdf || !pdf.b64 || !navigator.clipboard) { toast('PDF noch nicht bereit – bitte neu erstellen'); return; }
+    const { betreff, text } = berichtMailText(e);
+    const daten = JSON.stringify({ an, betreff, text, name: pdf.name, pdf: pdf.b64 });
+    // in derselben Berührung: Zwischenablage schreiben und Kurzbefehl starten (wie bei Field Maps / Gefahrgut)
+    navigator.clipboard.writeText(daten).then(() => {}, () => toast('Zwischenablage nicht beschreibbar – bitte erneut antippen'));
+    starteApp(`${kurzbefehlUrl(appStart.berichtKurz)}&input=clipboard`);
+}
+function berichtHilfe(grund, feld) {
+    const d = document.createElement('div');
+    d.className = 'dlg-hg';
+    d.innerHTML = `<div class="dlg" role="dialog" aria-label="Einsatzberichte">
+        <div class="dlg-kopf"><h2>Einsatzberichte per Mail</h2><button class="knopf zweit klein" data-d="ab">Schließen</button></div>
+        ${grund ? `<p class="rot-text">${esc(grund)}</p>` : ''}
+        <p>Der Knopf startet einen Kurzbefehl, der die Mail mit Empfänger, Betreff und PDF fertig erstellt. Einmal je iPad einrichten:</p>
+        <ol><li>App „Kurzbefehle“ öffnen, oben rechts „+“, Name „Einsatzbericht senden“.</li>
+            <li>Aktion „Wörterbuch abrufen“ hinzufügen, als Eingabe „Kurzbefehl-Eingabe“ wählen.</li>
+            <li>Aktion „Wörterbuchwert abrufen“: Wert für Schlüssel <b>pdf</b>.</li>
+            <li>Aktion „Base64-Codierung“ auf <b>Decodieren</b> stellen.</li>
+            <li>Aktion „Name festlegen“: Name = Variable „Wörterbuch“ antippen und Schlüssel <b>name</b> eintragen.</li>
+            <li>Aktion „E-Mail senden“: Inhalt = „Datei mit neuem Namen“, Empfänger = Variable „Wörterbuch“ mit Schlüssel <b>an</b>, Betreff = Variable „Wörterbuch“ mit Schlüssel <b>betreff</b>. „Beim Ausführen anzeigen“ an lassen, dann kann vor dem Senden noch geprüft werden.</li>
+            <li>Zum Schluss Aktion „In Zwischenablage kopieren“ mit einem Leerzeichen – das löscht den Bericht wieder aus der Zwischenablage.</li>
+            <li>Hier unter Einrichtung bei „Name des Kurzbefehls für Einsatzberichte“ denselben Namen eintragen.</li></ol>
+        <p class="klein-text">Der Mailtext steht zusätzlich unter dem Schlüssel <b>text</b> bereit.</p>
+        <div class="reihe mt"><button class="knopf" data-d="einr">Zur Einrichtung</button></div></div>`;
+    document.body.appendChild(d);
+    d.addEventListener('click', (ev) => {
+        const b = ev.target.closest('button');
+        if (ev.target === d || (b && b.dataset.d === 'ab')) d.remove();
+        if (b && b.dataset.d === 'einr') { d.remove(); location.hash = '#/einrichtung'; setTimeout(() => { const f = document.getElementById(feld); if (f) { f.scrollIntoView({ block: 'center' }); f.focus(); } }, 400); }
+    });
+}
 function oeffneEuroRescue() {
     if (appStart.erKurz) return starteApp(kurzbefehlUrl(appStart.erKurz));
     kurzbefehlHilfe('Euro Rescue', 'e-er-kurz', EURO_RESCUE);
@@ -2948,11 +3004,12 @@ async function mehr(e, el) {
             <div id="pdf-fertig" hidden class="mt">
                 <p class="klein-text" id="pdf-name"></p>
                 <div class="reihe">
-                    <button class="knopf" id="pdf-mail">Per Mail senden</button>
+                    <button class="knopf" id="pdf-berichte">Einsatzberichte</button>
+                    <button class="knopf zweit" id="pdf-mail">Per Mail senden</button>
                     <button class="knopf zweit" id="pdf-ansehen">Ansehen</button>
                     <button class="knopf zweit" id="pdf-teilen">Teilen / Speichern / Drucken</button>
                 </div>
-                <p class="klein-text">„Per Mail senden“ öffnet das Teilen-Menü mit vorbereitetem Text; dort <b>Mail</b> antippen und den Empfänger eintragen.</p>
+                <p class="klein-text">„Einsatzberichte“ erstellt über einen Kurzbefehl die Mail an ${appStart.berichtAn ? `<b>${esc(appStart.berichtAn)}</b>` : 'die in der Einrichtung hinterlegte Adresse'} mit Betreff und PDF. „Per Mail senden“ öffnet das Teilen-Menü mit vorbereitetem Text; dort <b>Mail</b> antippen und den Empfänger eintragen.</p>
             </div>
         </section>
         <section class="karte-box">
@@ -2979,6 +3036,7 @@ async function mehr(e, el) {
         knopf.disabled = true; knopf.textContent = 'PDF wird erstellt …';
         try {
             pdf = await erstellePdf(aktuell);
+            pdf.b64 = await blobBase64(pdf.blob);
             $('#pdf-name').textContent = `Fertig: ${pdf.name} (${Math.max(1, Math.round(pdf.blob.size / 1024))} KB)`;
             $('#pdf-fertig').hidden = false;
             knopf.textContent = 'PDF neu erstellen';
@@ -2990,11 +3048,10 @@ async function mehr(e, el) {
     };
     // Die drei Knöpfe teilen sofort (Apple erlaubt Teilen nur direkt nach dem Antippen)
     $('#pdf-mail').onclick = () => {
-        const a = aktuell.alarm || {};
-        const betreff = `Einsatzbericht ${a.sw || ''} vom ${datum(aktuell.angelegt)}`.replace(/\s+/g, ' ').trim();
-        const text = [`${betreff}, ${uhr(aktuell.angelegt)} Uhr`, a.enr ? `Einsatznummer ${a.enr}` : '', a.adr ? `Einsatzort: ${a.so ? `${a.so}, ` : ''}${a.adr}` : '', '', 'Der Bericht ist als PDF angehängt.'].filter((x, i) => x || i === 3).join('\n');
+        const { betreff, text } = berichtMailText(aktuell);
         teileDatei(pdf.blob, pdf.name, { title: betreff, text });
     };
+    $('#pdf-berichte').onclick = () => sendeEinsatzbericht(aktuell, pdf);
     $('#pdf-ansehen').onclick = () => {
         const url = URL.createObjectURL(pdf.blob);
         const l = document.createElement('a');
@@ -3524,6 +3581,10 @@ async function zeigeEinrichtung() {
                     <small>Kurzbefehl mit der Aktion „App öffnen“ → Euro Rescue. Leer = beim Antippen erscheint eine Anleitung.</small></label>
                 <label class="feld"><span>Name des Kurzbefehls für Gefahrgut</span><input id="e-gg-kurz" value="${esc(appStart.ggKurz || '')}" placeholder="z. B. Gefahrgut" autocomplete="off">
                     <small>Kurzbefehl mit der Aktion „App öffnen“ → eure Gefahrgut-App. Wird im Arbeitsblatt unter Gefahrgut und auf der Übersicht in der Kachel Gefahrgut geöffnet; UN-Nummer und Stoffname kommen in die Zwischenablage. Leer = beim Antippen erscheint eine Anleitung.</small></label>
+                <label class="feld"><span>E-Mail-Adresse für Einsatzberichte</span><input id="e-bericht-an" type="email" value="${esc(appStart.berichtAn || '')}" placeholder="z. B. berichte@feuerwehr-reken.de" autocomplete="off" autocapitalize="off" spellcheck="false">
+                    <small>Empfänger für den Knopf „Einsatzberichte“ im Reiter Export. Mehrere Empfänger mit Komma trennen geht nicht – dafür eine Verteiler-Adresse nehmen.</small></label>
+                <label class="feld"><span>Name des Kurzbefehls für Einsatzberichte</span><input id="e-bericht-kurz" value="${esc(appStart.berichtKurz || '')}" placeholder="z. B. Einsatzbericht senden" autocomplete="off">
+                    <small>Kurzbefehl, der aus Adresse, Betreff und PDF die Mail erstellt. Leer = beim Antippen erscheint die Anleitung.</small></label>
                 <div class="feld"><span>Gefahrgut-Kachel</span><div class="chips"><button type="button" class="chip${appStart.ggStichwort ? ' an' : ''}" id="e-gg-sw">Bei Stichwort GSG immer anzeigen</button></div>
                     <small>Eingeschaltet: Enthält das Stichwort „GSG“, erscheint auf der Übersicht die Kachel Gefahrgut mit dem Knopf zur Gefahrgut-App – auch wenn im Alarm keine UN-Nummer steht. Ausgeschaltet: Kachel nur, wenn der Adapter eine UN-Nummer aus der Gefahrgut-Liste erkannt hat.</small></div>
                 <label class="feld"><span>Leitstelle (Rufname, Vorgabe im Reiter Funk)</span><input id="e-leitstelle" value="${esc(funkLeitstelle)}" placeholder="z. B. Leitstelle Borken"></label>
@@ -3676,12 +3737,16 @@ async function zeigeEinrichtung() {
         };
     });
     const appStartSichern = async () => {
-        appStart = { ...appStart, fmKurz: $('#e-fm-kurz').value.trim(), erKurz: $('#e-er-kurz').value.trim(), ggKurz: $('#e-gg-kurz').value.trim() };
+        appStart = { ...appStart, fmKurz: $('#e-fm-kurz').value.trim(), erKurz: $('#e-er-kurz').value.trim(), ggKurz: $('#e-gg-kurz').value.trim(), berichtAn: $('#e-bericht-an').value.trim(), berichtKurz: $('#e-bericht-kurz').value.trim() };
+        const an = $('#e-bericht-an').value.trim();
+        if (an && !MAIL_OK(an)) toast('E-Mail-Adresse für Einsatzberichte sieht ungültig aus');
         await DB.setzeEinst('appStart', appStart);
     };
     $('#e-fm-kurz').onchange = appStartSichern;
     $('#e-er-kurz').onchange = appStartSichern;
     $('#e-gg-kurz').onchange = appStartSichern;
+    $('#e-bericht-an').onchange = appStartSichern;
+    $('#e-bericht-kurz').onchange = appStartSichern;
     $('#e-gg-sw').onclick = async () => {
         const an = !$('#e-gg-sw').classList.contains('an');
         appStart = { ...appStart, ggStichwort: an };
