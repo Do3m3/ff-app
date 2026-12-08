@@ -454,7 +454,7 @@ const liveKb = (n) => (n >= 1024 * 1024 ? `${zahlDe(n / 1048576, 1)} MB` : `${Ma
 function liveLogHtml(liste) {
     if (!liste.length) return '<p class="klein-text">Noch keine Übertragungen.</p>';
     const zeichen = { hoch: '↑', runter: '↓', fehler: '!', info: '·' };
-    return `<table class="tab live-log"><tbody>${liste.map((x) => `<tr class="${x.art}"><td>${uhr(x.zeit)}:${z2(new Date(x.zeit).getSeconds())}</td><td class="pfeil">${zeichen[x.art] || '·'}</td><td>${esc(x.text)}${x.n > 1 ? ` (${x.n}×)` : ''}</td></tr>`).join('')}</tbody></table>`;
+    return `<table class="tab live-log"><tbody>${liste.map((x) => `<tr class="${x.art}"><td>${datum(x.zeit)} ${uhr(x.zeit)}:${z2(new Date(x.zeit).getSeconds())}</td><td class="pfeil">${zeichen[x.art] || '·'}</td><td>${esc(x.text)}${x.n > 1 ? ` (${x.n}×)` : ''}</td></tr>`).join('')}</tbody></table>`;
 }
 
 // ---------- Ablauf ----------

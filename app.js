@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.25.0';
+const APP_VERSION = '1.26.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -283,7 +283,7 @@ function uebersicht(e, el) {
                 ${nav}
             </section>
             ${box('Alarmtext', a.txt ? `<div class="wert">${esc(a.txt)}</div>` : '')}
-            ${box('Sonderobjekt', [a.soap ? `<div class="wert">${mitTelefon(a.soap)}</div>` : '', a.bma ? `<div class="wert gross">${esc(a.bma)}</div>` : ''].join(''))}
+            ${box('Sonderobjekt', [a.soap ? `<div class="wert">${mitTelefon(a.soap)}</div>` : '', a.bma ? `<div class="wert gross">${esc(a.bma)}</div><div class="reihe mt"><button type="button" class="knopf klein" data-bma-app>BMA-App öffnen</button></div>` : ''].join(''))}
             ${box('Löschwasser', punkte(teile(a.lw, /^Löschwasserversorgung:\s*/)) + (a.lwap ? `<div class="mt">${punkte(teile(a.lwap), true)}</div>` : ''))}
             ${box('Anfahrt', punkte(teile(a.anf, /^Anfahrtsweg:\s*/)))}
             ${box('Bereitstellungsraum', punkte(teile(a.br, /^Bereitstellungsraum:\s*/)))}
@@ -301,6 +301,8 @@ function uebersicht(e, el) {
     wetterVerhalten(e);
     const hy = $('[data-hydranten]', el);
     if (hy) hy.onclick = () => oeffneHydranten(lat, lon);
+    const bm = $('[data-bma-app]', el);
+    if (bm) bm.onclick = () => oeffneBma(a.bma);
     zeigeDwd(e);
     const gg = $('[data-gg-app]', el);
     if (gg) gg.onclick = () => oeffneGefahrgut(e);
@@ -1609,6 +1611,14 @@ function oeffneHydranten(lat, lon) {
     }
     if (appStart.fmKurz) return starteApp(kurzbefehlUrl(appStart.fmKurz));
     kurzbefehlHilfe('Field Maps', 'e-fm-kurz', null);
+}
+/** BMA: Nummer in die Zwischenablage, dann die hinterlegte App per Kurzbefehl */
+function oeffneBma(bma) {
+    const t = String(bma || '').trim();
+    const nr = (t.match(/\d[\d./-]*\d|\d/) || [''])[0] || t;
+    if (nr && navigator.clipboard) navigator.clipboard.writeText(nr).then(() => { if (appStart.bmaKurz) toast(`BMA-Nummer ${nr} kopiert`); }, () => {});
+    if (appStart.bmaKurz) return starteApp(kurzbefehlUrl(appStart.bmaKurz));
+    kurzbefehlHilfe('BMA', 'e-bma-kurz', null, 'die App für Brandmeldeanlagen');
 }
 /** Anleitung, wenn für eine App noch kein Kurzbefehl eingetragen ist */
 function kurzbefehlHilfe(app, feld, store, appText) {
@@ -3770,6 +3780,8 @@ async function zeigeEinrichtung() {
                     <small>Holt Wind, Temperatur und Niederschlag an der Einsatzstelle von Open-Meteo (frei, ohne Anmeldung). Dabei werden nur die Koordinaten der Einsatzstelle übertragen. Ausgeschaltet: Abruf nur über den Knopf in der Übersicht.</small></div>
                 <label class="feld"><span>Name des Kurzbefehls für Field Maps</span><input id="e-fm-kurz" value="${esc(appStart.fmKurz || '')}" placeholder="z. B. Field Maps" autocomplete="off">
                     <small>Kurzbefehl mit nur der Aktion „App öffnen“ → Field Maps. Beim Öffnen werden die Koordinaten der Einsatzstelle in die Zwischenablage kopiert (in Field Maps in die Suche einfügen). Leer = beim Antippen erscheint eine Anleitung.</small></label>
+                <label class="feld"><span>Name des Kurzbefehls für BMA</span><input id="e-bma-kurz" value="${esc(appStart.bmaKurz || '')}" placeholder="z. B. BMA" autocomplete="off">
+                    <small>Kurzbefehl mit der Aktion „App öffnen“ → eure App für Brandmeldeanlagen (Laufkarten, Feuerwehrpläne). Der Knopf erscheint auf der Übersicht in der Kachel Sonderobjekt, wenn eine BMA-Nummer erkannt wurde; die Nummer kommt in die Zwischenablage. Leer = beim Antippen erscheint eine Anleitung.</small></label>
                 <label class="feld"><span>Name des Kurzbefehls für Euro Rescue</span><input id="e-er-kurz" value="${esc(appStart.erKurz || '')}" placeholder="z. B. Euro Rescue" autocomplete="off">
                     <small>Kurzbefehl mit der Aktion „App öffnen“ → Euro Rescue. Leer = beim Antippen erscheint eine Anleitung.</small></label>
                 <label class="feld"><span>Name des Kurzbefehls für Gefahrgut</span><input id="e-gg-kurz" value="${esc(appStart.ggKurz || '')}" placeholder="z. B. Gefahrgut" autocomplete="off">
@@ -3935,12 +3947,13 @@ async function zeigeEinrichtung() {
         };
     });
     const appStartSichern = async () => {
-        appStart = { ...appStart, fmKurz: $('#e-fm-kurz').value.trim(), erKurz: $('#e-er-kurz').value.trim(), ggKurz: $('#e-gg-kurz').value.trim(), berichtAn: $('#e-bericht-an').value.trim(), berichtKurz: $('#e-bericht-kurz').value.trim() };
+        appStart = { ...appStart, fmKurz: $('#e-fm-kurz').value.trim(), bmaKurz: $('#e-bma-kurz').value.trim(), erKurz: $('#e-er-kurz').value.trim(), ggKurz: $('#e-gg-kurz').value.trim(), berichtAn: $('#e-bericht-an').value.trim(), berichtKurz: $('#e-bericht-kurz').value.trim() };
         const an = $('#e-bericht-an').value.trim();
         if (an && !MAIL_OK(an)) toast('E-Mail-Adresse für Einsatzberichte sieht ungültig aus');
         await DB.setzeEinst('appStart', appStart);
     };
     $('#e-fm-kurz').onchange = appStartSichern;
+    $('#e-bma-kurz').onchange = appStartSichern;
     $('#e-er-kurz').onchange = appStartSichern;
     $('#e-gg-kurz').onchange = appStartSichern;
     $('#e-bericht-an').onchange = appStartSichern;
