@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.26.0';
+const APP_VERSION = '1.26.1';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -1335,6 +1335,8 @@ function blattTab(e, el) {
     el.innerHTML = `<p class="klein-text" style="margin-top:0">Nach dem Taktischen Arbeitsblatt Führungsstufe A + B (IdF NRW). Felder aus dem Alarm sind vorausgefüllt. Alles wird sofort auf dem iPad gespeichert.</p>
         ${BLATT.map((s) => `<details class="abschnitt karte-box" data-abschnitt="${s.id}" ${offen.includes(s.id) ? 'open' : ''}>
             <summary>${esc(s.titel)} <span class="zahl" data-zahl="${s.id}">${ausgefuellt(e, s) || ''}</span></summary>
+            ${s.id === 'bma' ? `<div class="reihe gg-app"><button type="button" class="knopf" data-bma-app>BMA-App öffnen</button>
+                <span class="klein-text">${(e.alarm || {}).bma ? `Die BMA-Nummer aus dem Alarm (${esc(e.alarm.bma)}) wird dabei in die Zwischenablage kopiert.` : 'Im Alarm wurde keine BMA-Nummer erkannt.'}</span></div>` : ''}
             ${s.id === 'gefahrgut' ? `<div class="reihe gg-app"><button type="button" class="knopf" data-gg-app>Gefahrgut-App öffnen</button>
                 <span class="klein-text">UN-Nummer und Stoffname werden dabei in die Zwischenablage kopiert.</span></div>` : ''}
             <div class="formular">${s.felder.map((f) => feldHtml(e, f)).join('')}</div>
@@ -1342,6 +1344,8 @@ function blattTab(e, el) {
     $$('.zahl', el).forEach((z) => { if (!z.textContent) z.hidden = true; });
     const gg = $('[data-gg-app]', el);
     if (gg) gg.onclick = () => oeffneGefahrgut(aktuell);
+    const bm = $('[data-bma-app]', el);
+    if (bm) bm.onclick = () => oeffneBma((aktuell.alarm || {}).bma);
     zeichenblatt(el).catch((err) => console.error(err));
     formularVerhalten(el, BLATT, true);
 }
