@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.23.1';
+const APP_VERSION = '1.24.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -392,8 +392,90 @@ function kachelUrl(k, z, x, y) {
 function kartenEbene(k) {
     const opt = { maxZoom: 20, maxNativeZoom: k.nativ, attribution: k.attr };
     if (k.cors) opt.crossOrigin = true;
-    if (k.wms) return L.tileLayer.wms(k.wms, { ...opt, layers: k.layer, format: 'image/jpeg', version: '1.3.0', transparent: false });
+    // WMS (Luftbild) über dieselben Kachel-Adressen wie beim Offline-Laden, damit gespeicherte Kacheln gefunden werden
+    if (k.wms) {
+        const Wms = L.TileLayer.extend({ getTileUrl: (c) => kachelUrl(k, c.z, c.x, c.y) });
+        return new Wms('', opt);
+    }
     return L.tileLayer(k.url, opt);
+}
+
+// ---------- Karten offline (Reken und Umgebung) ----------
+// Nur amtliche Karten mit offener Lizenz; OSM und OpenTopoMap erlauben kein Vorab-Laden ganzer Gebiete.
+const OFFLINE_GEBIET = { s: 51.745, n: 51.885, w: 6.93, o: 7.21 }; // Gemeinde Reken plus etwa 3 km Rand
+const OFFLINE_KARTEN = { basemap: { bis: 17, kb: 15 }, luftbild: { bis: 16, kb: 30 } };
+const OFFLINE_CACHE = 'ffr-offline';
+const offline = { laeuft: false, abbruch: false, fertig: 0, gesamt: 0, fehler: 0 };
+function offlineKacheln(id) {
+    const g = OFFLINE_GEBIET, liste = [];
+    const tx = (lon, z) => Math.floor(((lon + 180) / 360) * 2 ** z);
+    const ty = (lat, z) => { const r = (lat * Math.PI) / 180; return Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * 2 ** z); };
+    for (let z = 11; z <= OFFLINE_KARTEN[id].bis; z++) {
+        for (let x = tx(g.w, z); x <= tx(g.o, z); x++) for (let y = ty(g.n, z); y <= ty(g.s, z); y++) liste.push(kachelUrl(KARTEN[id], z, x, y));
+    }
+    return liste;
+}
+function offlineSchaetzung(ids) {
+    let n = 0, mb = 0;
+    for (const id of ids) { const k = offlineKacheln(id).length; n += k; mb += (k * OFFLINE_KARTEN[id].kb) / 1024; }
+    return { n, mb: Math.round(mb) };
+}
+async function offlineStand() {
+    const st = (await DB.einst('offlineKarten')) || {};
+    let platz = '';
+    try { if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); platz = `${Math.round((e.usage || 0) / 1048576)} MB von etwa ${Math.round((e.quota || 0) / 1048576)} MB belegt`; } } catch (err) { /* egal */ }
+    return { st, platz };
+}
+function offlineHtml(stand) {
+    const { st, platz } = stand;
+    const wahl = st.ebenen || ['basemap', 'luftbild'];
+    const sch = offlineSchaetzung(wahl);
+    const zeile = st.zeit ? `Gespeichert am ${datum(st.zeit)} um ${uhr(st.zeit)} Uhr: ${st.ebenen.map((i) => KARTEN[i].name).join(', ')} (${st.anzahl} Kacheln${st.fehler ? `, ${st.fehler} fehlgeschlagen` : ''}).` : 'Noch keine Karten offline gespeichert.';
+    return `<div class="chips">${Object.keys(OFFLINE_KARTEN).map((id) => `<button type="button" class="chip${wahl.includes(id) ? ' an' : ''}" data-off-ebene="${id}">${esc(KARTEN[id].name)}</button>`).join('')}</div>
+        <div class="reihe mt">${offline.laeuft ? '<button type="button" class="knopf zweit" id="off-stopp">Abbrechen</button>' : `<button type="button" class="knopf" id="off-laden">${st.zeit ? 'Aktualisieren' : 'Herunterladen'}</button>${st.zeit ? '<button type="button" class="knopf zweit" id="off-weg">Offline-Karten löschen</button>' : ''}`}</div>
+        <div id="off-fortschritt"${offline.laeuft ? '' : ' hidden'}><progress max="1" value="0"></progress> <span></span></div>
+        <small>${esc(zeile)} Auswahl: etwa ${sch.n} Kacheln, etwa ${sch.mb} MB. Am besten im WLAN laden, dauert je nach Verbindung 10 bis 30 Minuten; die App muss dabei geöffnet bleiben. Abgebrochenes Laden macht beim nächsten Mal dort weiter. ${platz ? esc(platz) + '.' : ''} Straßenkarte (OSM) und Topografisch erlauben kein Vorab-Laden und sind nur so weit offline, wie sie schon einmal angesehen wurden.</small>`;
+}
+function offlineFortschritt() {
+    const f = $('#off-fortschritt');
+    if (!f) return;
+    f.hidden = !offline.laeuft;
+    $('progress', f).max = offline.gesamt || 1;
+    $('progress', f).value = offline.fertig;
+    $('span', f).textContent = `${offline.fertig} von ${offline.gesamt}${offline.fehler ? ` (${offline.fehler} fehlgeschlagen)` : ''}`;
+}
+async function offlineLaden(ebenen, nachher) {
+    if (offline.laeuft) return;
+    Object.assign(offline, { laeuft: true, abbruch: false, fertig: 0, fehler: 0 });
+    try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (err) { /* egal */ }
+    const urls = ebenen.flatMap((id) => offlineKacheln(id));
+    offline.gesamt = urls.length;
+    const c = await caches.open(OFFLINE_CACHE);
+    let i = 0;
+    const holen = async (u) => {
+        try { const r = await fetch(u, { mode: 'cors' }); if (r.ok) return r; } catch (err) { /* Server ohne CORS */ }
+        const r = await fetch(u, { mode: 'no-cors' });
+        return r.type === 'opaque' || r.ok ? r : null;
+    };
+    const arbeiter = async () => {
+        while (!offline.abbruch && i < urls.length) {
+            const u = urls[i++];
+            try {
+                if (!(await c.match(u))) {
+                    const r = await holen(u);
+                    if (r) await c.put(u, r); else offline.fehler++;
+                }
+            } catch (err) { offline.fehler++; }
+            offline.fertig++;
+            if (offline.fertig % 20 === 0 || offline.fertig === urls.length) offlineFortschritt();
+        }
+    };
+    await Promise.all([arbeiter(), arbeiter(), arbeiter(), arbeiter()]);
+    const komplett = !offline.abbruch;
+    offline.laeuft = false;
+    if (komplett) await DB.setzeEinst('offlineKarten', { zeit: Date.now(), ebenen, anzahl: urls.length - offline.fehler, fehler: offline.fehler });
+    toast(komplett ? (offline.fehler ? `Offline-Karten gespeichert, ${offline.fehler} Kacheln fehlgeschlagen – „Aktualisieren“ versucht sie erneut` : 'Offline-Karten gespeichert') : 'Laden abgebrochen – beim nächsten Mal geht es dort weiter');
+    if (nachher) nachher();
 }
 
 // ---------- Ebenen der Karte: Absperrbereich und Ausbreitungskeule ----------
@@ -3606,6 +3688,7 @@ async function zeigeEinrichtung() {
                     <small>Empfänger für den Knopf „An Einsatzberichte senden“ im Reiter Export. Mehrere Empfänger mit Komma trennen geht nicht – dafür eine Verteiler-Adresse nehmen.</small></label>
                 <label class="feld"><span>Name des Kurzbefehls für Einsatzberichte</span><input id="e-bericht-kurz" value="${esc(appStart.berichtKurz || '')}" placeholder="z. B. Einsatzbericht senden" autocomplete="off">
                     <small>Kurzbefehl, der aus Adresse, Betreff und PDF die Mail erstellt. Leer = beim Antippen erscheint die Anleitung.</small></label>
+                <div class="feld"><span>Karten offline (Reken und Umgebung)</span><div id="e-offline">${offlineHtml(await offlineStand())}</div></div>
                 <div class="feld"><span>Gefahrgut-Kachel</span><div class="chips"><button type="button" class="chip${appStart.ggStichwort ? ' an' : ''}" id="e-gg-sw">Bei Stichwort GSG immer anzeigen</button></div>
                     <small>Eingeschaltet: Enthält das Stichwort „GSG“, erscheint auf der Übersicht die Kachel Gefahrgut mit dem Knopf zur Gefahrgut-App – auch wenn im Alarm keine UN-Nummer steht. Ausgeschaltet: Kachel nur, wenn der Adapter eine UN-Nummer aus der Gefahrgut-Liste erkannt hat.</small></div>
                 <label class="feld"><span>Leitstelle (Rufname, Vorgabe im Reiter Funk)</span><input id="e-leitstelle" value="${esc(funkLeitstelle)}" placeholder="z. B. Leitstelle Borken"></label>
@@ -3768,6 +3851,31 @@ async function zeigeEinrichtung() {
     $('#e-gg-kurz').onchange = appStartSichern;
     $('#e-bericht-an').onchange = appStartSichern;
     $('#e-bericht-kurz').onchange = appStartSichern;
+    const offNeu = async () => { const x = $('#e-offline'); if (x) { x.innerHTML = offlineHtml(await offlineStand()); offlineFortschritt(); } };
+    $('#e-offline').addEventListener('click', async (ev) => {
+        const st = (await DB.einst('offlineKarten')) || {};
+        const chip = ev.target.closest('[data-off-ebene]');
+        if (chip && !offline.laeuft) {
+            const wahl = new Set(st.ebenen || ['basemap', 'luftbild']);
+            wahl.has(chip.dataset.offEbene) ? wahl.delete(chip.dataset.offEbene) : wahl.add(chip.dataset.offEbene);
+            await DB.setzeEinst('offlineKarten', { ...st, ebenen: [...wahl] });
+            return offNeu();
+        }
+        if (ev.target.closest('#off-laden')) {
+            const ebenen = st.ebenen || ['basemap', 'luftbild'];
+            if (!ebenen.length) return toast('Bitte mindestens eine Karte auswählen');
+            offlineLaden(ebenen, offNeu);
+            return offNeu();
+        }
+        if (ev.target.closest('#off-stopp')) { offline.abbruch = true; return; }
+        if (ev.target.closest('#off-weg')) {
+            if (!confirm('Alle offline gespeicherten Karten löschen?')) return;
+            await caches.delete(OFFLINE_CACHE);
+            await DB.setzeEinst('offlineKarten', { ebenen: st.ebenen });
+            toast('Offline-Karten gelöscht');
+            return offNeu();
+        }
+    });
     $('#e-gg-sw').onclick = async () => {
         const an = !$('#e-gg-sw').classList.contains('an');
         appStart = { ...appStart, ggStichwort: an };

@@ -1,7 +1,7 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-08-07';
+const VERSION = 'ffr-2026-12-08-08';
 const APP = [
     './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './live.js', './manifest.webmanifest',
     './icon-192.png', './icon-512.png', './apple-touch-icon.png',
@@ -26,7 +26,7 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
     event.waitUntil((async () => {
-        for (const k of await caches.keys()) if (k !== VERSION && k !== KACHELN && k !== EINGANG) await caches.delete(k);
+        for (const k of await caches.keys()) if (k !== VERSION && k !== KACHELN && k !== EINGANG && k !== OFFLINE) await caches.delete(k);
         await self.clients.claim();
     })());
 });
@@ -35,7 +35,10 @@ self.addEventListener('message', (event) => {
     if (event.data === 'update') self.skipWaiting();
 });
 
+const OFFLINE = 'ffr-offline'; // vorab geladene Karten (Einrichtung → Karten offline), werden nie automatisch gelöscht
 async function kachel(req) {
+    const vorab = await (await caches.open(OFFLINE)).match(req.url);
+    if (vorab) return vorab;
     const c = await caches.open(KACHELN);
     const treffer = await c.match(req);
     if (treffer) return treffer;
