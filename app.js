@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.20.0';
+const APP_VERSION = '1.21.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -195,6 +195,16 @@ function punkte(liste, telefon) {
     return `<ul class="liste-punkte">${liste.map((x) => `<li class="wert">${telefon ? mitTelefon(x) : esc(x)}</li>`).join('')}</ul>`;
 }
 
+/** Stichwort ist ein Gefahrgut-Einsatz (GSG …) – nur wenn in der Einrichtung eingeschaltet */
+const istGsg = (a) => !!appStart.ggStichwort && /\bGSG/i.test(String(a.sw || ''));
+function ggKachelHtml(a) {
+    const stoffe = a.gg ? teile(a.gg, /^Gefahrstoff:\s*/) : [];
+    if (!stoffe.length && !istGsg(a)) return '';
+    return `<section class="karte-box gg-kachel"><h3>Gefahrgut${istGsg(a) ? ` – ${esc(a.sw)}` : ''}</h3>
+        <div class="warnung">${stoffe.length ? stoffe.map(esc).join('<br>') : 'Gefahrgut-Einsatz – Stoff laut Alarm noch unbekannt (UN-Nummer im Arbeitsblatt unter Gefahrgut eintragen).'}</div>
+        <div class="reihe mt"><button type="button" class="knopf" data-gg-app>Gefahrgut-App öffnen</button></div></section>`;
+}
+
 function uebersicht(e, el) {
     const a = e.alarm || {};
     const aao = aaoListe(a.aao);
@@ -230,7 +240,7 @@ function uebersicht(e, el) {
             ${box('Anfahrt', punkte(teile(a.anf, /^Anfahrtsweg:\s*/)))}
             ${box('Bereitstellungsraum', punkte(teile(a.br, /^Bereitstellungsraum:\s*/)))}
             ${box('Hinweise / Sperrungen', punkte(teile(a.hw, /^Hinweis:\s*/)))}
-            ${a.gg ? `<section class="karte-box"><h3>Gefahrgut</h3><div class="warnung">${teile(a.gg, /^Gefahrstoff:\s*/).map(esc).join('<br>')}</div></section>` : ''}
+            ${ggKachelHtml(a)}
             ${box('Alarmierte Einheiten', a.einh ? `<div class="wert">${esc(a.einh)}</div>` : '')}
             <section class="karte-box" id="wetter-box">${wetterHtml(e)}</section>
             ${live.an ? `<div class="voll" id="live-box">${liveAmpelHtml()}</div>` : ''}
@@ -243,6 +253,8 @@ function uebersicht(e, el) {
     wetterVerhalten(e);
     const hy = $('[data-hydranten]', el);
     if (hy) hy.onclick = () => oeffneHydranten(lat, lon);
+    const gg = $('[data-gg-app]', el);
+    if (gg) gg.onclick = () => oeffneGefahrgut(e);
 }
 
 // ---------- Stärkemeldung (Rückmeldungen aus GroupAlarm, vom Adapter) ----------
@@ -3511,7 +3523,9 @@ async function zeigeEinrichtung() {
                 <label class="feld"><span>Name des Kurzbefehls für Euro Rescue</span><input id="e-er-kurz" value="${esc(appStart.erKurz || '')}" placeholder="z. B. Euro Rescue" autocomplete="off">
                     <small>Kurzbefehl mit der Aktion „App öffnen“ → Euro Rescue. Leer = beim Antippen erscheint eine Anleitung.</small></label>
                 <label class="feld"><span>Name des Kurzbefehls für Gefahrgut</span><input id="e-gg-kurz" value="${esc(appStart.ggKurz || '')}" placeholder="z. B. Gefahrgut" autocomplete="off">
-                    <small>Kurzbefehl mit der Aktion „App öffnen“ → eure Gefahrgut-App. Wird im Arbeitsblatt unter Gefahrgut geöffnet; UN-Nummer und Stoffname kommen in die Zwischenablage. Leer = beim Antippen erscheint eine Anleitung.</small></label>
+                    <small>Kurzbefehl mit der Aktion „App öffnen“ → eure Gefahrgut-App. Wird im Arbeitsblatt unter Gefahrgut und auf der Übersicht in der Kachel Gefahrgut geöffnet; UN-Nummer und Stoffname kommen in die Zwischenablage. Leer = beim Antippen erscheint eine Anleitung.</small></label>
+                <div class="feld"><span>Gefahrgut-Kachel</span><div class="chips"><button type="button" class="chip${appStart.ggStichwort ? ' an' : ''}" id="e-gg-sw">Bei Stichwort GSG immer anzeigen</button></div>
+                    <small>Eingeschaltet: Enthält das Stichwort „GSG“, erscheint auf der Übersicht die Kachel Gefahrgut mit dem Knopf zur Gefahrgut-App – auch wenn im Alarm keine UN-Nummer steht. Ausgeschaltet: Kachel nur, wenn der Adapter eine UN-Nummer aus der Gefahrgut-Liste erkannt hat.</small></div>
                 <label class="feld"><span>Leitstelle (Rufname, Vorgabe im Reiter Funk)</span><input id="e-leitstelle" value="${esc(funkLeitstelle)}" placeholder="z. B. Leitstelle Borken"></label>
                 <label class="feld ganz"><span>Standard-Rufgruppen (je Zeile: Zweck; Rufgruppe; TMO oder DMO)</span><textarea id="e-funk" placeholder="Einsatz; …; TMO&#10;Atemschutz; …; DMO">${esc(funkVorlage)}</textarea>
                     <small>Im Reiter Funk mit einem Knopf übernehmen.</small></label>
@@ -3668,6 +3682,12 @@ async function zeigeEinrichtung() {
     $('#e-fm-kurz').onchange = appStartSichern;
     $('#e-er-kurz').onchange = appStartSichern;
     $('#e-gg-kurz').onchange = appStartSichern;
+    $('#e-gg-sw').onclick = async () => {
+        const an = !$('#e-gg-sw').classList.contains('an');
+        appStart = { ...appStart, ggStichwort: an };
+        await DB.setzeEinst('appStart', appStart);
+        $('#e-gg-sw').classList.toggle('an', an);
+    };
     $('#e-agt').oninput = (ev) => DB.setzeEinst('agtListe', ev.target.value);
     $('#e-leitstelle').oninput = (ev) => DB.setzeEinst('funkLeitstelle', ev.target.value.trim());
     $('#e-funk').oninput = (ev) => DB.setzeEinst('funkVorlage', ev.target.value);
