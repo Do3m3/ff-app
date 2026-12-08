@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.22.3';
+const APP_VERSION = '1.23.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -131,6 +131,7 @@ async function route() {
     const teileH = h.split('/');
     if (karte) { karte.remove(); karte = null; }
     gibFotoUrlsFrei();
+    if (teileH[0] !== 'einrichtung') einrichtungOffenBis = 0;
     if (teileH[0] === 'e' && teileH[1]) {
         const e = await DB.hole(teileH[1]);
         if (!e) { location.hash = '#/'; return; }
@@ -139,6 +140,7 @@ async function route() {
         zeigeEinsatz(e, teileH[2] || 'uebersicht');
     } else if (teileH[0] === 'einrichtung') {
         aktuell = null;
+        if (!(await einrichtungFreigeben())) { location.hash = '#/'; return; }
         document.body.classList.add('detail');
         await zeigeEinrichtung();
     } else if (teileH[0] === 'neu') {
@@ -3584,6 +3586,7 @@ async function zeigeEinrichtung() {
                     <button type="button" class="chip${rolle === 'weiteres' ? ' an' : ''}" data-rolle="weiteres">Weiteres iPad</button></div>
                     <small id="e-rolle-hinweis">${rolleGesetzt ? '' : '<b class="rot-text">Noch nicht festgelegt – bitte antippen. </b>'}Das Führungs-iPad führt die Lage und schließt Einsätze über den Live-Abgleich für alle iPads ab. Weitere iPads schicken ihren Stand per AirDrop dorthin (Einsatz → Export) und schließen nur für sich ab.</small>
                     <div id="e-rolle-schutz">${rolleSchutzHtml(rolle, await DB.einst('fuehrungNachweis'))}</div></div>
+                <div class="feld"><span>Einrichtung mit Passwort schützen</span><div id="e-epw-box">${einrichtungSchutzHtml(await einrichtungSchutz())}</div></div>
                 <div class="feld"><span>Darstellung</span><div class="chips">
                     ${[['auto', 'Automatisch (wie iPad)'], ['hell', 'Hell'], ['dunkel', 'Dunkel']].map(([k, l]) => `<button type="button" class="chip${design === k ? ' an' : ''}" data-design="${k}">${l}</button>`).join('')}</div>
                     <small>Dunkel blendet nachts im Fahrzeug weniger. Karte und Arbeitsblatt bleiben hell, damit sie lesbar sind.</small></div>
@@ -3785,6 +3788,29 @@ async function zeigeEinrichtung() {
         $('#e-wach').classList.toggle('an', an);
         bildschirmAn();
     };
+    const epwNeu = async () => { $('#e-epw-box').innerHTML = einrichtungSchutzHtml(await einrichtungSchutz()); };
+    $('#e-epw-box').addEventListener('click', async (ev) => {
+        if (ev.target.closest('#e-epw-setzen')) {
+            const pw = $('#e-epw').value;
+            if (pw.length < 6) { toast('Bitte mindestens 6 Zeichen'); return; }
+            const zweit = await new Promise((fertig) => {
+                // zweite Eingabe zur Kontrolle, ohne sie zu speichern
+                passwortDialog({ titel: 'Passwort wiederholen', text: 'Bitte das neue Passwort für die Einrichtung noch einmal eingeben.', sperre: 'ffrEpwWdh', pruefen: async (x) => x === pw }).then(fertig);
+            });
+            $('#e-epw').value = '';
+            if (!zweit) { toast('Nicht gespeichert'); return; }
+            await DB.setzeEinst('einrichtungLokal', await livePruefwertNeu(pw));
+            einrichtungOffenBis = Date.now() + 15 * 60 * 1000;
+            toast('Einrichtung ist jetzt geschützt');
+            await epwNeu();
+        }
+        if (ev.target.closest('#e-epw-weg')) {
+            if (!confirm('Passwortschutz der Einrichtung auf diesem iPad entfernen?')) return;
+            await DB.setzeEinst('einrichtungLokal', null);
+            toast('Schutz entfernt');
+            await epwNeu();
+        }
+    });
     const rolleSchutzNeu = async () => { const x = $('#e-rolle-schutz'); if (x) x.innerHTML = rolleSchutzHtml(await DB.einst('rolle'), await DB.einst('fuehrungNachweis')); };
     $$('[data-rolle]').forEach((b) => {
         b.onclick = async () => {
@@ -3912,48 +3938,89 @@ function rolleSchutzHtml(rolle, nachweis) {
         <div class="reihe mt"><button type="button" class="knopf klein" data-fpw>Führungs-Passwort eingeben</button></div>`;
 }
 
-/** Abfrage des Führungs-Passworts (verdeckt; nach 5 Fehlversuchen 1 Minute gesperrt) */
-function fuehrungsPasswortDialog() {
+/** Verdeckte Passwortabfrage (nach 5 Fehlversuchen 1 Minute gesperrt). pruefen(pw) → true/false */
+function passwortDialog({ titel, text, pruefen, sperre, ok }) {
     return new Promise((fertig) => {
         const d = document.createElement('div');
         d.className = 'dlg-hg';
-        d.innerHTML = `<div class="dlg" role="dialog" aria-label="Führungs-Passwort">
-            <div class="dlg-kopf"><h2>Führungs-Passwort</h2></div>
-            <p>Nur wer das Führungs-Passwort kennt, kann dieses iPad als Führungs-iPad (ELW) einstellen. Es ist im Adapter hinterlegt.</p>
-            <input type="password" class="geheim" id="fpw-ein" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Führungs-Passwort">
+        d.innerHTML = `<div class="dlg" role="dialog" aria-label="${esc(titel)}">
+            <div class="dlg-kopf"><h2>${esc(titel)}</h2></div>
+            <p>${esc(text)}</p>
+            <input type="password" class="geheim" id="fpw-ein" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="${esc(titel)}">
             <p class="rot-text" id="fpw-fehler" hidden></p>
             <div class="reihe mt"><button type="button" class="knopf" data-d="ok">Bestätigen</button><button type="button" class="knopf zweit" data-d="ab">Abbrechen</button></div></div>`;
         document.body.appendChild(d);
         const ein = $('#fpw-ein', d), fehler = $('#fpw-fehler', d);
         const zeige = (t) => { fehler.textContent = t; fehler.hidden = !t; };
-        const ende = (ok) => { d.remove(); fertig(ok); };
-        const sperre = () => { try { return JSON.parse(localStorage.getItem('ffrFpwSperre') || '{}'); } catch (err) { return {}; } };
-        const pruefen = async () => {
-            const sp = sperre();
+        const ende = (erg) => { d.remove(); fertig(erg); };
+        const leseSperre = () => { try { return JSON.parse(localStorage.getItem(sperre) || '{}'); } catch (err) { return {}; } };
+        let laeuft = false;
+        const los = async () => {
+            if (laeuft) return;
+            const sp = leseSperre();
             if (sp.bis && sp.bis > Date.now()) { zeige(`Zu viele Fehlversuche – bitte ${Math.ceil((sp.bis - Date.now()) / 1000)} Sekunden warten.`); return; }
             if (!ein.value) return;
-            const ok = await liveFuehrungPruefen(ein.value);
+            laeuft = true;
+            const passt = await pruefen(ein.value);
+            laeuft = false;
             ein.value = '';
-            if (ok) {
-                localStorage.removeItem('ffrFpwSperre');
-                await DB.setzeEinst('fuehrungNachweis', live.schutz ? live.schutz.id : null);
-                toast('Führungs-Passwort bestätigt');
+            if (passt) {
+                localStorage.removeItem(sperre);
+                if (ok) await ok();
                 ende(true);
                 return;
             }
             const n = (sp.n || 0) + 1;
-            localStorage.setItem('ffrFpwSperre', JSON.stringify(n >= 5 ? { n: 0, bis: Date.now() + 60000 } : { n }));
+            localStorage.setItem(sperre, JSON.stringify(n >= 5 ? { n: 0, bis: Date.now() + 60000 } : { n }));
             zeige(n >= 5 ? 'Passwort falsch. Zu viele Fehlversuche – 1 Minute gesperrt.' : 'Passwort falsch.');
             ein.focus();
         };
         d.addEventListener('click', (ev) => {
             const b = ev.target.closest('button');
             if (b && b.dataset.d === 'ab') ende(false);
-            if (b && b.dataset.d === 'ok') pruefen();
+            if (b && b.dataset.d === 'ok') los();
         });
-        ein.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') pruefen(); });
+        ein.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') los(); });
         setTimeout(() => ein.focus(), 50);
     });
+}
+function fuehrungsPasswortDialog() {
+    return passwortDialog({
+        titel: 'Führungs-Passwort',
+        text: 'Nur wer das Führungs-Passwort kennt, kann dieses iPad als Führungs-iPad (ELW) einstellen. Es ist im Adapter hinterlegt.',
+        sperre: 'ffrFpwSperre',
+        pruefen: liveFuehrungPruefen,
+        ok: async () => { await DB.setzeEinst('fuehrungNachweis', live.schutz ? live.schutz.id : null); toast('Führungs-Passwort bestätigt'); },
+    });
+}
+
+// ---------- Schutz des Reiters Einrichtung ----------
+let einrichtungOffenBis = 0; // nach richtiger Eingabe offen, bis die Einrichtung verlassen wird (höchstens 15 Minuten)
+/** Welcher Schutz gilt: das Passwort aus dem Adapter hat Vorrang vor dem eigenen des iPads */
+async function einrichtungSchutz() {
+    const zentral = live.einrichtung !== undefined ? live.einrichtung : ((await DB.einst('einrichtungSchutz')) || null);
+    if (zentral) return { art: 'adapter', p: zentral };
+    const lokal = await DB.einst('einrichtungLokal');
+    return lokal && lokal.hash ? { art: 'lokal', p: lokal } : null;
+}
+async function einrichtungFreigeben() {
+    if (einrichtungOffenBis > Date.now()) return true;
+    const sch = await einrichtungSchutz();
+    if (!sch) return true;
+    const ok = await passwortDialog({
+        titel: 'Einrichtung gesperrt',
+        text: sch.art === 'adapter' ? 'Die Einrichtung ist mit dem Einrichtungs-Passwort aus dem Adapter geschützt.' : 'Die Einrichtung ist auf diesem iPad mit einem Passwort geschützt.',
+        sperre: 'ffrEpwSperre',
+        pruefen: (pw) => livePasswortPasst(pw, sch.p),
+    });
+    if (ok) einrichtungOffenBis = Date.now() + 15 * 60 * 1000;
+    return ok;
+}
+function einrichtungSchutzHtml(sch) {
+    if (sch && sch.art === 'adapter') return '<small>Geschützt mit dem Einrichtungs-Passwort aus dem Adapter. Ändern oder entfernen nur im Adapter.</small>';
+    return `<div class="reihe"><input type="password" class="geheim" id="e-epw" placeholder="${sch ? 'Neues Passwort (mind. 6 Zeichen)' : 'Passwort (mind. 6 Zeichen)'}" autocomplete="new-password" aria-label="Passwort für die Einrichtung">
+        <button type="button" class="knopf klein" id="e-epw-setzen">${sch ? 'Ändern' : 'Festlegen'}</button>${sch ? '<button type="button" class="knopf klein zweit" id="e-epw-weg">Schutz entfernen</button>' : ''}</div>
+        <small>${sch ? 'Die Einrichtung ist auf diesem iPad geschützt.' : 'Ohne Passwort kann jeder die Einrichtung öffnen.'} Ein Passwort im Adapter hat Vorrang. Passwort vergessen: nur über das Passwort im Adapter oder durch Löschen der App-Daten wieder zu öffnen.</small>`;
 }
 
 // ---------- Start ----------

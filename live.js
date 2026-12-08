@@ -388,17 +388,22 @@ async function liveKennungPruefen(cfg, neuAnlegen) {
  * Dann hat ein iPad nur Vorrang (und schließt nur für alle ab), wenn dort das Passwort einmal eingegeben wurde.
  * Ohne Datei ist die Rolle frei wählbar.
  */
-async function liveFuehrungLaden(cfg) {
-    const key = 'v1/fuehrung.bin';
+/** Prüfwert aus dem Speicher holen (null = keine Datei, also kein Passwort im Adapter) */
+async function livePruefwertHolen(cfg, key, art) {
     const r = await s3Anfrage(cfg, 'GET', key);
-    let schutz = null;
-    if (r.status !== 404) {
-        await s3Pruefe(r);
-        const o = await liveEntpacke(new Uint8Array(await r.arrayBuffer()), key);
-        const b64 = /^[A-Za-z0-9+/=]{16,100}$/;
-        if (!o || o.art !== 'fuehrung' || !/^[0-9a-f]{16}$/.test(o.id) || !b64.test(o.salz) || !b64.test(o.hash)) throw new LiveFehler('Format', 0);
-        schutz = { id: o.id, salz: o.salz, hash: o.hash, runden: Math.min(2000000, Math.max(100000, Number(o.runden) || 200000)) };
-    }
+    if (r.status === 404) return null;
+    await s3Pruefe(r);
+    const o = await liveEntpacke(new Uint8Array(await r.arrayBuffer()), key);
+    const b64 = /^[A-Za-z0-9+/=]{16,100}$/;
+    if (!o || o.art !== art || !/^[0-9a-f]{16}$/.test(o.id) || !b64.test(o.salz) || !b64.test(o.hash)) throw new LiveFehler('Format', 0);
+    return { id: o.id, salz: o.salz, hash: o.hash, runden: Math.min(2000000, Math.max(100000, Number(o.runden) || 200000)) };
+}
+async function liveFuehrungLaden(cfg) {
+    const schutz = await livePruefwertHolen(cfg, 'v1/fuehrung.bin', 'fuehrung');
+    // Einrichtungs-Passwort aus dem Adapter (Fehler hier stören den Rest nicht)
+    let ein = live.einrichtung === undefined ? null : live.einrichtung;
+    try { ein = await livePruefwertHolen(cfg, 'v1/einrichtung.bin', 'einrichtung'); } catch (err) { if (err.code !== 'Passwort' && err.code !== 'Format') throw err; }
+    if (JSON.stringify(ein) !== JSON.stringify(live.einrichtung || null)) { live.einrichtung = ein; await DB.setzeEinst('einrichtungSchutz', ein); }
     const anders = JSON.stringify(schutz) !== JSON.stringify(live.schutz || null);
     live.schutz = schutz;
     live.schutzZeit = Date.now();
@@ -410,8 +415,8 @@ async function liveFuehrungLaden(cfg) {
     }
     return schutz;
 }
-async function liveFuehrungPruefen(passwort) {
-    const s = live.schutz;
+/** Passwort gegen einen Prüfwert ({salz, hash, runden}) prüfen */
+async function livePasswortPasst(passwort, s) {
     if (!s) return true;
     const bin = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
     const basis = await crypto.subtle.importKey('raw', liveText.encode(String(passwort)), 'PBKDF2', false, ['deriveBits']);
@@ -419,6 +424,16 @@ async function liveFuehrungPruefen(passwort) {
     const soll = bin(s.hash);
     return bits.length === soll.length && bits.every((b, i) => b === soll[i]);
 }
+/** Prüfwert für ein eigenes Passwort dieses iPads */
+async function livePruefwertNeu(passwort) {
+    const salz = crypto.getRandomValues(new Uint8Array(16));
+    const runden = 200000;
+    const basis = await crypto.subtle.importKey('raw', liveText.encode(String(passwort)), 'PBKDF2', false, ['deriveBits']);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: salz, iterations: runden }, basis, 256));
+    const b64 = (u) => btoa(String.fromCharCode(...u));
+    return { salz: b64(salz), hash: b64(bits), runden };
+}
+const liveFuehrungPruefen = (passwort) => livePasswortPasst(passwort, live.schutz);
 const liveFuehrungFrei = (nachweis) => !live.schutz || nachweis === live.schutz.id;
 async function liveIstFuehrung() {
     return (await DB.einst('rolle')) === 'fuehrung' && liveFuehrungFrei(await DB.einst('fuehrungNachweis'));
@@ -455,6 +470,7 @@ async function liveStarte() {
     live.cfg = cfg;
     live.an = bereit;
     if (live.schutz === undefined) live.schutz = (await DB.einst('fuehrungSchutz')) || null;
+    if (live.einrichtung === undefined) live.einrichtung = (await DB.einst('einrichtungSchutz')) || null;
     if (neu) { live.schutzZeit = 0; live.fotoListeAufgeraeumt = false; live.kennungOk = false; live.cache.clear(); live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
     clearTimeout(live.timer);
     live.timer = null;
