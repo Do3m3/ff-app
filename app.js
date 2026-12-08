@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.22.0';
+const APP_VERSION = '1.22.1';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
@@ -1514,9 +1514,26 @@ function sendeEinsatzbericht(e, pdf) {
     if (!pdf || !pdf.b64 || !navigator.clipboard) { toast('PDF noch nicht bereit – bitte neu erstellen'); return; }
     const { betreff, text } = berichtMailText(e);
     const daten = JSON.stringify({ an, betreff, text, name: pdf.name, pdf: pdf.b64 });
-    // in derselben Berührung: Zwischenablage schreiben und Kurzbefehl starten (wie bei Field Maps / Gefahrgut)
-    navigator.clipboard.writeText(daten).then(() => {}, () => toast('Zwischenablage nicht beschreibbar – bitte erneut antippen'));
-    starteApp(`${kurzbefehlUrl(appStart.berichtKurz)}&input=clipboard`);
+    const url = `${kurzbefehlUrl(appStart.berichtKurz)}&input=clipboard`;
+    // Erst wenn der Bericht sicher in der Zwischenablage liegt, den Kurzbefehl starten.
+    // Bleibt iPadOS dabei stehen, startet der Knopf in der Leiste den Kurzbefehl von Hand.
+    navigator.clipboard.writeText(daten).then(() => {
+        berichtBereit(url, pdf.name);
+        starteApp(url);
+    }, (err) => alert(`Der Bericht konnte nicht in die Zwischenablage gelegt werden (${err && err.message ? err.message : 'abgelehnt'}). Bitte „Einsatzberichte“ noch einmal antippen.`));
+}
+function berichtBereit(url, name) {
+    const alt = $('#teilen-bereit');
+    if (alt) alt.remove();
+    const d = document.createElement('div');
+    d.id = 'teilen-bereit';
+    d.className = 'teilen-bereit';
+    d.innerHTML = `<span>${esc(name)} liegt für den Kurzbefehl bereit.</span><button class="knopf">Kurzbefehl starten</button><button class="knopf zweit">Schließen</button>`;
+    document.body.appendChild(d);
+    const [los, zu] = $$('button', d);
+    los.onclick = () => starteApp(url);
+    zu.onclick = () => d.remove();
+    setTimeout(() => d.remove(), 120000);
 }
 function berichtHilfe(grund, feld) {
     const d = document.createElement('div');
@@ -1532,7 +1549,8 @@ function berichtHilfe(grund, feld) {
             <li>Aktion „Name festlegen“: Name = Variable „Wörterbuch“ antippen und Schlüssel <b>name</b> eintragen.</li>
             <li>Aktion „E-Mail senden“: Inhalt = „Datei mit neuem Namen“, Empfänger = Variable „Wörterbuch“ mit Schlüssel <b>an</b>, Betreff = Variable „Wörterbuch“ mit Schlüssel <b>betreff</b>. „Beim Ausführen anzeigen“ an lassen, dann kann vor dem Senden noch geprüft werden.</li>
             <li>Zum Schluss Aktion „In Zwischenablage kopieren“ mit einem Leerzeichen – das löscht den Bericht wieder aus der Zwischenablage.</li>
-            <li>Hier unter Einrichtung bei „Name des Kurzbefehls für Einsatzberichte“ denselben Namen eintragen.</li></ol>
+            <li>Hier unter Einrichtung bei „Name des Kurzbefehls für Einsatzberichte“ denselben Namen eintragen.</li>
+            <li>In den iPad-Einstellungen unter Apps → Kurzbefehle „Aus anderen Apps einsetzen“ auf <b>Erlauben</b> stellen. Sonst bekommt der Kurzbefehl den Bericht nicht und Mail öffnet sich leer.</li></ol>
         <p class="klein-text">Der Mailtext steht zusätzlich unter dem Schlüssel <b>text</b> bereit.</p>
         <div class="reihe mt"><button class="knopf" data-d="einr">Zur Einrichtung</button></div></div>`;
     document.body.appendChild(d);
