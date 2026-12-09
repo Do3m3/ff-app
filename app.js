@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.28.0';
+const APP_VERSION = '1.29.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -192,6 +192,7 @@ function zeigeEinsatz(e, tab) {
     haupt.innerHTML = kopf(e, tab) + '<div class="inhalt" id="inhalt"></div>';
     haupt.scrollTop = 0;
     f(e, $('#inhalt'));
+    if (typeof liveQuittungGeoeffnet === 'function') liveQuittungGeoeffnet(e.id).catch(() => {});
 }
 
 // ---------- Übersicht ----------
@@ -4185,6 +4186,7 @@ async function zeigeEinrichtung() {
         </section>
         <section class="karte-box">
             <h2>Einstellungen</h2>
+            <div id="e-adapter"></div>
             <div class="formular mt">
                 <label class="feld"><span>Gerätename (erscheint beim Senden und im PDF)</span><input id="e-name" value="${esc(geraet)}" placeholder="z. B. iPad ELW"></label>
                 <div class="feld"><span>Rolle dieses iPads</span><div class="chips">
@@ -4248,6 +4250,8 @@ async function zeigeEinrichtung() {
                 <label class="feld ganz"><span>Einsatz-Passwort (auf allen iPads und im Adapter gleich)</span><input id="l-pw" class="geheim" type="password" value="" placeholder="${lc.pw ? 'Hinterlegt – zum Ändern neu eintragen' : ''}" autocapitalize="off" autocomplete="new-password" spellcheck="false">
                     <small>Mindestens 12 Zeichen. Damit wird verschlüsselt. Es bleibt auf diesem iPad und wird nie übertragen.</small></label>
             </div>
+            <div class="feld mt"><span>Empfang an den Adapter melden</span><div class="chips"><button type="button" class="chip${(await DB.einst('quittung')) ? ' an' : ''}" id="e-quittung">Einschalten</button></div>
+                <small>Standardmäßig aus. Beim Eingang eines Alarms legt das iPad eine verschlüsselte Empfangsbestätigung im Speicher ab (angekommen, angezeigt, gespeichert, erstmals geöffnet). Adapter (Master und Slave) zeigen sie im Reiter iPad-Push an. Braucht den eingerichteten Live-Abgleich.</small></div>
             <div class="reihe mt"><button class="knopf" id="l-speichern">Speichern</button><button class="knopf zweit" id="l-test">Verbindung testen</button></div>
             <p class="klein-text" id="l-status">${live.an ? (live.status.ok === false ? esc(live.status.text) : 'Eingeschaltet.') : 'Ausgeschaltet.'}</p>
             <h3 class="mt">Letzte Übertragungen auf diesem iPad</h3>
@@ -4514,6 +4518,103 @@ async function zeigeEinrichtung() {
         await DB.setzeEinst('vorlage', null);
         zeigeEinrichtung();
     };
+    $('#e-quittung').onclick = async () => {
+        const an = !$('#e-quittung').classList.contains('an');
+        await DB.setzeEinst('quittung', an);
+        if (an) await DB.setzeEinst('quittungOffen', true);
+        $('#e-quittung').classList.toggle('an', an);
+        liveAnstossen();
+    };
+    // Vom Adapter verwaltete Einstellungen: hier nur anzeigen, nicht ändern
+    konfigSperren((await DB.einst('adapterKonfig')) || null);
+}
+
+// ---------- Einstellungen aus dem Adapter ----------
+/** Was der Adapter einstellen darf: Art, Ort der Einstellung, Element in der Einrichtung. Schlüssel, Passwörter und
+ *  personenbezogene Listen (Atemschutzgeräteträger) gehören nicht dazu und bleiben nur auf dem iPad. */
+const KONFIG_FELDER = {
+    geraetename: { art: 'text', max: 60, el: '#e-name' },
+    rolle: { art: 'wahl', werte: ['fuehrung', 'weiteres'], el: '[data-rolle]' },
+    design: { art: 'wahl', werte: ['auto', 'hell', 'dunkel'], el: '[data-design]' },
+    wachBleiben: { art: 'janein', el: '#e-wach' },
+    wetterAuto: { art: 'janein', el: '#e-wetter' },
+    dwdAn: { art: 'janein', el: '#e-dwd' },
+    schnellAn: { art: 'janein', el: '#e-schnell' },
+    kartenZeichen: { art: 'janein', el: '#e-tz' },
+    quittung: { art: 'janein', el: '#e-quittung' },
+    ggStichwort: { art: 'janein', start: true, el: '#e-gg-sw' },
+    fmKurz: { art: 'text', max: 80, start: true, el: '#e-fm-kurz' },
+    bmaKurz: { art: 'text', max: 80, start: true, el: '#e-bma-kurz' },
+    erKurz: { art: 'text', max: 80, start: true, el: '#e-er-kurz' },
+    ggKurz: { art: 'text', max: 80, start: true, el: '#e-gg-kurz' },
+    berichtAn: { art: 'mail', max: 120, start: true, el: '#e-bericht-an' },
+    berichtKurz: { art: 'text', max: 80, start: true, el: '#e-bericht-kurz' },
+    funkLeitstelle: { art: 'text', max: 60, el: '#e-leitstelle' },
+    funkVorlage: { art: 'text', max: 3000, el: '#e-funk' },
+    aufbewahrungTage: { art: 'wahl', werte: [0, 30, 90, 180, 365], el: '#e-aufb' },
+};
+const KONFIG_NAMEN = {
+    geraetename: 'Gerätename', rolle: 'Rolle', design: 'Darstellung', wachBleiben: 'Bildschirm', wetterAuto: 'Wetter', dwdAn: 'DWD-Warnungen',
+    schnellAn: 'Schnellmeldungen', kartenZeichen: 'Taktische Zeichen', quittung: 'Empfangsbestätigung', ggStichwort: 'Gefahrgut-Kachel',
+    fmKurz: 'Kurzbefehl Field Maps', bmaKurz: 'Kurzbefehl BMA', erKurz: 'Kurzbefehl Euro Rescue', ggKurz: 'Kurzbefehl Gefahrgut',
+    berichtAn: 'E-Mail Einsatzberichte', berichtKurz: 'Kurzbefehl Einsatzberichte', funkLeitstelle: 'Leitstelle', funkVorlage: 'Rufgruppen', aufbewahrungTage: 'Archiv',
+};
+/** Ein Wert aus dem Adapter, geprüft; undefined = ungültig (wird ignoriert) */
+function konfigWert(feld, w) {
+    const f = KONFIG_FELDER[feld];
+    if (!f) return undefined;
+    if (f.art === 'janein') return typeof w === 'boolean' ? w : undefined;
+    if (f.art === 'wahl') return f.werte.includes(w) ? w : undefined;
+    if (typeof w !== 'string') return undefined;
+    const t = w.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').slice(0, f.max);
+    if (f.art === 'mail' && t && !MAIL_OK(t)) return undefined;
+    return t;
+}
+/** Einstellungen übernehmen (d = geprüfte Daten aus dem Adapter oder null = keine) */
+async function konfigAnwenden(d, kennung) {
+    const alt = (await DB.einst('adapterKonfig')) || null;
+    if (d && alt && alt.ts > d.ts) return false; // älterer Stand (z. B. wieder eingespielt): nicht übernehmen
+    const roh = (d && kennung && d.geraete[kennung]) || null;
+    const felder = {};
+    if (roh && typeof roh === 'object') for (const [k, w] of Object.entries(roh)) { const x = konfigWert(k, w); if (x !== undefined) felder[k] = x; }
+    let start = { ...appStart }, startNeu = false;
+    for (const [k, w] of Object.entries(felder)) {
+        if (KONFIG_FELDER[k].start) { if (start[k] !== w) { start[k] = w; startNeu = true; } continue; }
+        if (JSON.stringify(await DB.einst(k)) !== JSON.stringify(w)) await DB.setzeEinst(k, w);
+        if (k === 'design') setzeDesign(w);
+    }
+    if (startNeu) { appStart = start; await DB.setzeEinst('appStart', start); }
+    // Rolle aus dem Adapter: gilt ohne Führungs-Passwort (der Adapter ist die vertrauenswürdige Stelle)
+    const nachweis = await DB.einst('fuehrungNachweis');
+    if (felder.rolle === 'fuehrung' && nachweis !== 'adapter' && !liveFuehrungFrei(nachweis)) await DB.setzeEinst('fuehrungNachweis', 'adapter');
+    if (felder.rolle !== 'fuehrung' && nachweis === 'adapter') await DB.setzeEinst('fuehrungNachweis', null);
+    live.adapterRolle = felder.rolle || '';
+    const neu = { ts: d ? d.ts : 0, felder, geholt: Date.now() };
+    const anders = JSON.stringify((alt && alt.felder) || {}) !== JSON.stringify(felder);
+    if (anders || !alt || alt.ts !== neu.ts) await DB.setzeEinst('adapterKonfig', neu);
+    if (anders) {
+        if (Object.keys(felder).length) liveLog('info', `Einstellungen aus dem Adapter übernommen: ${Object.keys(felder).map((k) => KONFIG_NAMEN[k] || k).join(', ')}`);
+        else if (alt && alt.felder && Object.keys(alt.felder).length) liveLog('info', 'Einstellungen werden nicht mehr vom Adapter verwaltet');
+        if (typeof zeigeRolle === 'function') zeigeRolle();
+        // offene Einrichtung: neu verwaltete Felder gleich sperren (Werte stehen beim nächsten Öffnen da)
+        if ($('#e-adapter')) konfigSperren(neu);
+    }
+    return anders;
+}
+/** In der Einrichtung die vom Adapter gesetzten Felder sperren und kennzeichnen */
+function konfigSperren(k) {
+    const felder = (k && k.felder) || {};
+    const namen = Object.keys(felder).filter((x) => KONFIG_FELDER[x]);
+    const box = $('#e-adapter');
+    if (box) box.innerHTML = namen.length ? `<div class="info">Vom Adapter verwaltet (nur dort änderbar): ${namen.map((x) => esc(KONFIG_NAMEN[x] || x)).join(', ')}. Stand ${datum(k.ts)} ${uhr(k.ts)}.</div>` : '';
+    for (const x of namen) {
+        $$(KONFIG_FELDER[x].el).forEach((el) => {
+            el.disabled = true;
+            el.classList.add('verwaltet');
+            const feld = el.closest('.feld');
+            if (feld && !feld.querySelector('.verwaltet-hinweis')) feld.insertAdjacentHTML('beforeend', '<small class="verwaltet-hinweis">Vom Adapter verwaltet.</small>');
+        });
+    }
 }
 
 function beispiel() {

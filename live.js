@@ -423,9 +423,105 @@ async function livePruefwertNeu(passwort) {
     return { salz: b64(salz), hash: b64(bits), runden };
 }
 const liveFuehrungPruefen = (passwort) => livePasswortPasst(passwort, live.schutz);
-const liveFuehrungFrei = (nachweis) => !live.schutz || nachweis === live.schutz.id;
+const liveFuehrungFrei = (nachweis) => !live.schutz || nachweis === live.schutz.id || (nachweis === 'adapter' && live.adapterRolle === 'fuehrung');
 async function liveIstFuehrung() {
     return (await DB.einst('rolle')) === 'fuehrung' && liveFuehrungFrei(await DB.einst('fuehrungNachweis'));
+}
+
+// ---------- Empfangsbestätigung an den Adapter (Einrichtung, standardmäßig aus) ----------
+/**
+ * Je iPad eine Datei mit den letzten 10 Alarmen: wann angekommen, angezeigt, gespeichert, erstmals geöffnet.
+ * Dateiname aus dem HMAC der Kennung (verrät nichts), Inhalt wie alles andere mit dem Einsatz-Passwort verschlüsselt.
+ * Läuft auch im Service Worker (direkt beim Empfang des Alarms, auch bei geschlossener App).
+ */
+const QUITTUNG_MAX = 10;
+const liveQuittungKennung = (endpoint) => String(endpoint || '').replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase();
+async function liveQuittungKey(kennung) {
+    return `v1/q/${liveHex(await crypto.subtle.sign('HMAC', live.schluessel.name, liveText.encode(`quittung|${kennung}`))).slice(0, 32)}.bin`;
+}
+/** Eintrag merken (lokal) und – wenn eingeschaltet und Live-Abgleich eingerichtet – die Datei schreiben */
+async function liveQuittung(eintrag, { version = '', kennung = '' } = {}) {
+    if (!(await DB.einst('quittung'))) return 'aus';
+    const liste = (await DB.einst('quittungen')) || [];
+    if (eintrag) {
+        // derselbe Alarm (gleiche Sendezeit des Adapters) noch einmal: Eintrag aktualisieren und nach vorn
+        const i = liste.findIndex((x) => x.id === eintrag.id && x.ts === eintrag.ts);
+        liste.unshift(i >= 0 ? { ...liste.splice(i, 1)[0], ...eintrag } : eintrag);
+    }
+    await DB.setzeEinst('quittungen', liste.slice(0, QUITTUNG_MAX));
+    await DB.setzeEinst('quittungOffen', true);
+    return liveQuittungSenden({ version, kennung });
+}
+/** Datei schreiben (nur wenn etwas offen ist). Liefert 'ok', 'aus' oder wirft. */
+async function liveQuittungSenden({ version = '', kennung = '' } = {}) {
+    if (!(await DB.einst('quittung')) || !(await DB.einst('quittungOffen'))) return 'aus';
+    const cfg = (await DB.einst('live')) || null;
+    if (!(cfg && cfg.an && cfg.ort && cfg.bucket && cfg.ak && cfg.sk && cfg.pw)) return 'aus';
+    if (!kennung) {
+        const reg = typeof self !== 'undefined' && self.registration ? self.registration : (await navigator.serviceWorker.ready);
+        const abo = reg && reg.pushManager ? await reg.pushManager.getSubscription() : null;
+        kennung = liveQuittungKennung(abo && abo.endpoint);
+    }
+    if (!kennung) return 'aus';
+    await liveSchluessel(cfg);
+    const key = await liveQuittungKey(kennung);
+    const liste = ((await DB.einst('quittungen')) || []).slice(0, QUITTUNG_MAX);
+    const obj = { v: 1, art: 'quittung', kennung, name: String((await DB.einst('geraetename')) || '').slice(0, 60), version: String(version).slice(0, 30), ts: Date.now(), liste };
+    await s3Pruefe(await s3Anfrage(cfg, 'PUT', key, { body: await liveVerpacke(obj, key), typ: 'application/octet-stream' }));
+    await DB.setzeEinst('quittungOffen', false);
+    return 'ok';
+}
+/** In der App: Einsatz erstmals geöffnet (einmal je Alarm) */
+async function liveQuittungGeoeffnet(id) {
+    if (!(await DB.einst('quittung'))) return;
+    const liste = (await DB.einst('quittungen')) || [];
+    const x = liste.find((q) => q.id === id && !q.geoeffnet);
+    if (!x) return;
+    for (const q of liste) if (q.id === id && !q.geoeffnet) q.geoeffnet = Date.now();
+    await DB.setzeEinst('quittungen', liste);
+    await DB.setzeEinst('quittungOffen', true);
+    liveQuittungSenden({ version: typeof APP_VERSION !== 'undefined' ? APP_VERSION : '' }).catch(() => { /* wird in der nächsten Runde nachgeholt */ });
+}
+
+// ---------- Einstellungen aus dem Adapter (Einrichtung über den Adapter, standardmäßig aus) ----------
+/**
+ * Der Adapter legt die Einstellungen für alle iPads verschlüsselt ab und signiert sie mit seinem VAPID-Schlüssel
+ * (ECDSA P-256). Den öffentlichen Schlüssel hat jedes iPad ohnehin (Einrichtung → Schlüssel aus dem Adapter).
+ * Übernommen wird nur, was nachweislich vom Adapter kommt und nicht älter ist als der zuletzt übernommene Stand.
+ */
+const KONFIG_KEY = 'v1/konfig.bin';
+const KONFIG_KONTEXT = 'ff-reken-konfig-v1\n';
+function liveB64u(t) {
+    const b = String(t || '').replace(/-/g, '+').replace(/_/g, '/');
+    return Uint8Array.from(atob(b + '='.repeat((4 - (b.length % 4)) % 4)), (c) => c.charCodeAt(0));
+}
+/** Prüft die Signatur. Liefert die Daten oder wirft. */
+async function liveKonfigPruefen(o, vapidB64u) {
+    if (!o || o.art !== 'konfig' || typeof o.daten !== 'string' || typeof o.sig !== 'string' || o.daten.length > 200000) throw new LiveFehler('Format', 0);
+    const pub = liveB64u(vapidB64u);
+    if (pub.length !== 65) throw new LiveFehler('Schluessel', 0);
+    const k = await crypto.subtle.importKey('raw', pub, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const sig = liveB64u(o.sig);
+    const echt = sig.length === 64 && await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, k, sig, liveText.encode(KONFIG_KONTEXT + o.daten));
+    if (!echt) throw new LiveFehler('Signatur', 0);
+    const d = JSON.parse(o.daten);
+    if (!d || d.v !== 1 || !Number.isFinite(d.ts) || typeof d.geraete !== 'object') throw new LiveFehler('Format', 0);
+    if (d.ts > Date.now() + 24 * 3600 * 1000) throw new LiveFehler('Format', 0);
+    return d;
+}
+/** Holt die Einstellungen (alle 5 Minuten aus der Runde). null = keine Datei im Speicher. */
+async function liveKonfigLaden(cfg) {
+    const r = await s3Anfrage(cfg, 'GET', KONFIG_KEY);
+    let d = null;
+    if (r.status !== 404) {
+        await s3Pruefe(r);
+        d = await liveKonfigPruefen(await liveEntpacke(new Uint8Array(await r.arrayBuffer()), KONFIG_KEY), await DB.einst('vapid'));
+    }
+    let abo = null;
+    try { abo = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); } catch (err) { abo = null; }
+    const kennung = liveQuittungKennung(abo && abo.endpoint);
+    if (typeof konfigAnwenden === 'function') await konfigAnwenden(d, kennung);
+    return d;
 }
 
 // ---------- Protokoll der Übertragungen (nur auf diesem iPad, die letzten 60) ----------
@@ -460,7 +556,8 @@ async function liveStarte() {
     live.an = bereit;
     if (live.schutz === undefined) live.schutz = (await DB.einst('fuehrungSchutz')) || null;
     if (live.einrichtung === undefined) live.einrichtung = (await DB.einst('einrichtungSchutz')) || null;
-    if (neu) { live.schutzZeit = 0; live.fotoListeAufgeraeumt = false; live.kennungOk = false; live.cache.clear(); live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
+    if (live.adapterRolle === undefined) { const k = (await DB.einst('adapterKonfig')) || null; live.adapterRolle = (k && k.felder && k.felder.rolle) || ''; }
+    if (neu) { live.konfigZeit = 0; live.schutzZeit = 0; live.fotoListeAufgeraeumt = false; live.kennungOk = false; live.cache.clear(); live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
     clearTimeout(live.timer);
     live.timer = null;
     if (bereit) liveTakt(300);
@@ -496,6 +593,14 @@ async function liveRunde() {
             if (Date.now() - (live.schutzZeit || 0) > 5 * 60 * 1000) {
                 await liveFuehrungLaden(cfg).catch((err) => { if (err.code === 'Passwort' || err.code === 'Format') liveLog('fehler', 'Führungs-Passwort aus dem Adapter nicht lesbar (anderes Einsatz-Passwort im Adapter?)'); else throw err; });
             }
+            if (Date.now() - (live.konfigZeit || 0) > 5 * 60 * 1000) {
+                live.konfigZeit = Date.now();
+                await liveKonfigLaden(cfg).catch((err) => {
+                    if (err.code === 'Netz' || err.code === 'Zeit') throw err;
+                    liveLog('fehler', err.code === 'Signatur' ? 'Einstellungen im Speicher sind nicht vom Adapter signiert – nicht übernommen' : `Einstellungen aus dem Adapter nicht lesbar (${err.code || err.message})`);
+                });
+            }
+            if (await DB.einst('quittungOffen')) await liveQuittungSenden({ version: typeof APP_VERSION !== 'undefined' ? APP_VERSION : '' }).catch(() => {});
             live.fuehrung = await liveIstFuehrung();
             const grenze = Date.now() - LIVE_STUNDEN * 3600 * 1000;
             // offene Einsätze; abgeschlossene nur, wenn das Führungs-iPad sie für alle geschlossen hat
@@ -780,9 +885,9 @@ async function liveTest(cfg) {
 }
 
 // Berührungen merken (laufende Striche nicht unterbrechen)
-document.addEventListener('pointerdown', () => { live.beruehrt = true; }, true);
+if (typeof document !== 'undefined') document.addEventListener('pointerdown', () => { live.beruehrt = true; }, true);
 const liveLos = () => { live.beruehrt = false; if (live.ausstehend) setTimeout(() => live.ausstehend && liveAnzeigen(live.ausstehend.id, null), 400); };
-document.addEventListener('pointerup', liveLos, true);
-document.addEventListener('pointercancel', liveLos, true);
-document.addEventListener('focusout', () => { if (live.ausstehend) setTimeout(() => live.ausstehend && liveAnzeigen(live.ausstehend.id, null), 600); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && live.an) liveTakt(200); });
+if (typeof document !== 'undefined') document.addEventListener('pointerup', liveLos, true);
+if (typeof document !== 'undefined') document.addEventListener('pointercancel', liveLos, true);
+if (typeof document !== 'undefined') document.addEventListener('focusout', () => { if (live.ausstehend) setTimeout(() => live.ausstehend && liveAnzeigen(live.ausstehend.id, null), 600); });
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (!document.hidden && live.an) liveTakt(200); });

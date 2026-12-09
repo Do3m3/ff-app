@@ -1,7 +1,7 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-09-02';
+const VERSION = 'ffr-2026-12-10-01';
 const APP = [
     './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './live.js', './zeichen.js', './manifest.webmanifest',
     './icon-192.png', './icon-512.png', './apple-touch-icon.png',
@@ -14,6 +14,8 @@ let kachelZaehler = 0;
 const KACHEL_HOSTS = ['tile.openstreetmap.org', 'sgx.geodatenzentrum.de', 'www.wms.nrw.de', 'tile.opentopomap.org', 'a.tile.opentopomap.org'];
 
 importScripts('./db.js', './werkzeuge.js');
+// Live-Abgleich (nur für die Empfangsbestätigung an den Adapter); ein Fehler hier darf den Alarm nie stören
+try { importScripts('./live.js'); } catch (e) { /* ohne Empfangsbestätigung weiter */ }
 
 self.addEventListener('install', (event) => {
     event.waitUntil((async () => {
@@ -123,23 +125,31 @@ async function verarbeitePush(puffer) {
     const erhoeht = !!(vorher && vorher.alarm && vorher.alarm.sw && n.sw && vorher.alarm.sw !== n.sw);
     const titel = `${n.t === 1 ? 'TEST: ' : ''}${erhoeht ? 'Erhöhung: ' : ''}${n.sw || 'Einsatz'}`;
     const text = [n.so || n.obj || '', n.adr || '', n.aao ? `AAO: ${n.aao}` : ''].filter((x) => x).join('\n');
+    // Empfangsbestätigung für den Adapter (nur wenn eingeschaltet); Zeiten des Adapters und dieses iPads
+    const quittung = { id, ts: Number(n.ts) || 0, sw: String(n.sw || '').slice(0, 80), test: n.t === 1, empfangen: log.zeit };
     try {
         // Eigene Kennung je Nachricht: Mit gleicher Kennung ersetzt iOS eine vorhandene Mitteilung stumm (kein Banner, kein Ton)
         await frist(self.registration.showNotification(titel, { body: text, tag: `${id || 'x'}-${Date.now()}`, data: { id } }), 4000, 'Mitteilung dauerte zu lange');
+        quittung.angezeigt = Date.now();
         await setze({ stufe: 'angezeigt' });
     } catch (e) {
+        quittung.fehler = 'Mitteilung nicht angezeigt';
         await setze({ fehler: `Mitteilung: ${e && e.message}` });
     }
 
     let r = null;
     try {
         r = await frist(uebernimmEinsatz(n), 6000, 'Speichern dauerte zu lange');
+        quittung.gespeichert = Date.now();
         await frist(eingangRohLoeschen(nr), 2500).catch(() => {});
         await setze({ stufe: 'gespeichert', neu: !!r.neu, erhoeht: !!r.erhoeht });
     } catch (e) {
+        quittung.fehler = 'Speichern verzögert (wird beim Öffnen nachgeholt)';
         await setze({ fehler: `${log.fehler ? `${log.fehler} / ` : ''}Speichern: ${e && e.message} – wird beim Öffnen der App nachgeholt` });
+        await quittungSenden(quittung);
         return;
     }
+    await quittungSenden(quittung);
     try { new BroadcastChannel('ffr').postMessage({ typ: 'einsatz', id: r.id }); } catch (e) { /* App nicht offen */ }
     // Wetter an der Einsatzstelle (nur wenn eingeschaltet; Fehler stören den Alarm nicht)
     try {
@@ -150,6 +160,14 @@ async function verarbeitePush(puffer) {
             try { new BroadcastChannel('ffr').postMessage({ typ: 'wetter', id: r.id }); } catch (e) { /* egal */ }
         }
     } catch (e) { /* kein Netz o. Ä. – Abruf später über die Übersicht */ }
+}
+
+/** Empfangsbestätigung an den Adapter (über den Speicher des Live-Abgleichs). Fehler stören nie; die App holt sie nach. */
+async function quittungSenden(q) {
+    try {
+        if (typeof liveQuittung !== 'function') return;
+        await frist(liveQuittung(q, { version: VERSION }), 10000, 'Empfangsbestätigung dauerte zu lange');
+    } catch (e) { /* kein Netz o. Ä. – die App sendet sie beim nächsten Öffnen */ }
 }
 
 self.addEventListener('notificationclick', (event) => {
