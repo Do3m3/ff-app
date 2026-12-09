@@ -565,3 +565,16 @@ table.tab input { min-height: 40px; }
 .dwd-rot { border-left-color: #c62828; background: rgba(198, 40, 40, .12); }
 .dwd-violett { border-left-color: #6a1b9a; background: rgba(106, 27, 154, .12); }
 .schnell .chips .chip { min-height: 44px; }
+
+/* Taktische Zeichen in der Karte */
+.kt.kz { background: none; border: 0; }
+.kz > div { display: flex; flex-direction: column; align-items: center; transform: translate(-50%, -50%); }
+.kz svg { display: block; filter: drop-shadow(0 0 1.5px #fff); }
+.kz span { margin-top: 1px; font: 700 12px -apple-system, Helvetica, sans-serif; background: rgba(255, 255, 255, .92); border: 1px solid #1a1a1a; border-radius: 3px; padding: 0 4px; white-space: nowrap; color: #1a1a1a; }
+.tz-reiter { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.tz-liste { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
+.tz-knopf { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; width: 74px; padding: 3px 2px; border: 1px solid #ccc; border-radius: 8px; background: #fff; font-size: 11px; line-height: 1.15; color: #1a1a1a; }
+.tz-knopf.an { border: 2px solid #1E5BD8; background: #e8f0fe; }
+.tz-knopf span { margin-top: 2px; text-align: center; }
+.tz-vorschau { display: flex; justify-content: center; padding: 8px 0; }
+.kz span { transform: none; display: inline-block; }

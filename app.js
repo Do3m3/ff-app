@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.26.1';
+const APP_VERSION = '1.27.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -658,6 +658,7 @@ function karteTab(e, el) {
             <button class="chip an" data-modus="ansehen">Verschieben</button>
             <button class="chip" data-modus="stift">Zeichnen</button>
             <button class="chip" data-modus="text">Beschriften</button>
+            <button class="chip" data-modus="zeichen" hidden>Taktische Zeichen</button>
             <button class="chip" data-modus="messen">Messen</button>
             <button class="chip" data-modus="radierer">Radierer</button>
             <span class="trenner"></span>
@@ -673,6 +674,8 @@ function karteTab(e, el) {
             <button class="chip" data-aktion="hydranten">Hydranten (Field Maps)</button>
             <div class="chips" id="textwahl" hidden style="flex-basis:100%">${texte.map((t) => `<button class="chip" data-text="${esc(t)}">${esc(t)}</button>`).join('')}<button class="chip" data-text="">Eigener Text …</button></div>
             <div class="mess-leiste" id="mess-leiste" hidden style="flex-basis:100%"></div>
+            <div class="chips" id="formwahl" hidden style="flex-basis:100%">${[['frei', 'Frei'], ['gerade', 'Gerade'], ['pfeil', 'Pfeil'], ['kreis', 'Kreis'], ['rechteck', 'Rechteck']].map(([k, n], i) => `<button class="chip${i === 0 ? ' an' : ''}" data-form="${k}">${n}</button>`).join('')}<span class="trenner"></span><button class="chip" data-strich="gestrichelt">gestrichelt (geplant)</button></div>
+            <div class="tz-wahl" id="zeichenwahl" hidden style="flex-basis:100%"></div>
             <div class="klein-text" id="modus-hilfe" style="flex-basis:100%">Finger verschiebt die Karte, der Apple Pencil zeichnet. Beschriftungen lassen sich mit dem Finger verschieben, antippen zum Ändern oder Löschen.</div>
         </div>
     </div>`;
@@ -706,7 +709,9 @@ function karteTab(e, el) {
         messen: 'Punkte der Strecke nacheinander antippen (z. B. entlang der Straße). Länge und B-Schläuche erscheinen sofort.',
         radierer: 'Strich, Messung oder Beschriftung antippen, um sie zu löschen.',
         mitte: 'Auf die Karte tippen: dort liegt der Mittelpunkt für Absperrbereich und Ausbreitungskeule (z. B. Austrittsstelle).',
+        zeichen: 'Zeichen auswählen und auf die Karte tippen. Gesetzte Zeichen im Modus „Verschieben“ mit dem Finger ziehen, antippen = Beschriftung, auf Anfahrt / im Einsatz, löschen.',
     };
+    let form = 'frei', gestrichelt = false, tzAktiv = null, zeichenAn = false; // Formen und taktische Zeichen (Einrichtung → Karte)
 
     // Speichern schreibt nur die eigenen Änderungen in den frischen Stand (Elemente von anderen iPads bleiben erhalten)
     let geladen = JSON.parse(JSON.stringify(elemente)), ebGeladen = JSON.stringify(eb);
@@ -758,6 +763,103 @@ function karteTab(e, el) {
         zeichneAlles(); sichere();
     };
 
+    // ----- Taktische Zeichen -----
+    const zeichenAendern = (id) => {
+        const x = elemente.find((y) => y.id === id);
+        if (!x || x.typ !== 'zeichen') return;
+        const d = document.createElement('div');
+        d.className = 'dlg-hg';
+        d.innerHTML = `<div class="dlg" role="dialog" aria-label="Taktisches Zeichen"><div class="dlg-kopf"><h2>${esc(tzName(x.z))}</h2><button class="knopf zweit klein" data-d="zu">Schließen</button></div>
+            <div class="tz-vorschau">${tzSvg(x.z, 72)}</div>
+            <label class="feld"><span>Beschriftung</span><input id="tz-b" maxlength="30" value="${esc(x.z.b || '')}" autocomplete="off"></label>
+            ${x.z.g === 'person' ? `<label class="feld"><span>Anzahl</span><input id="tz-n" maxlength="6" value="${esc(x.z.n || '')}" autocomplete="off"></label>` : ''}
+            <div class="reihe mt"><button class="knopf" data-d="ok">Übernehmen</button>
+                ${['fahrzeug', 'einheit'].includes(x.z.g) ? `<button class="knopf zweit" data-d="anf">${x.z.anf ? 'Im Einsatz' : 'Auf Anfahrt'}</button>` : ''}
+                <button class="knopf zweit rot-text" data-d="weg">Löschen</button></div></div>`;
+        document.body.appendChild(d);
+        d.addEventListener('click', (ev) => {
+            const b = ev.target.closest('button');
+            if (ev.target === d || (b && b.dataset.d === 'zu')) { d.remove(); return; }
+            if (!b) return;
+            if (b.dataset.d === 'weg') elemente = elemente.filter((y) => y.id !== id);
+            if (b.dataset.d === 'anf') x.z = tzSauber({ ...x.z, anf: !x.z.anf });
+            if (b.dataset.d === 'ok') x.z = tzSauber({ ...x.z, b: $('#tz-b', d).value.trim(), n: $('#tz-n', d) ? $('#tz-n', d).value.trim() : x.z.n });
+            d.remove(); zeichneAlles(); sichere();
+        });
+    };
+    let tzGruppe = 0;
+    const zeichenWahl = () => {
+        const w = $('#zeichenwahl');
+        const g = TZ_VORLAGEN[tzGruppe];
+        w.innerHTML = `<div class="tz-reiter">${TZ_VORLAGEN.map((x, i) => `<button type="button" class="chip klein${i === tzGruppe ? ' an' : ''}" data-tzg="${i}">${esc(x.gruppe)}</button>`).join('')}<button type="button" class="chip klein${tzAktiv && tzAktiv.vorlage === 'eigen' ? ' an' : ''}" data-tz="eigen">Eigenes Zeichen …</button></div>
+            <div class="tz-liste">${g.liste.map((v, i) => `<button type="button" class="tz-knopf${tzAktiv && tzAktiv.vorlage === `${tzGruppe}-${i}` ? ' an' : ''}" data-tz="${tzGruppe}-${i}" title="${esc(v.name)}">${tzSvg(v.z, 34)}<span>${esc(v.name)}</span></button>`).join('')}</div>`;
+    };
+    const zeichenBauen = () => new Promise((fertig) => {
+        let z = tzSauber(tzAktiv && tzAktiv.vorlage === 'eigen' ? tzAktiv.z : { g: 'einheit', o: 'fw' });
+        const opt = (tab, wert) => Object.entries(tab).map(([k, n]) => `<option value="${k}"${k === wert ? ' selected' : ''}>${esc(n)}</option>`).join('');
+        const d = document.createElement('div');
+        d.className = 'dlg-hg';
+        const zeichne = () => {
+            d.innerHTML = `<div class="dlg" role="dialog" aria-label="Eigenes Zeichen"><div class="dlg-kopf"><h2>Eigenes Zeichen</h2><button class="knopf zweit klein" data-d="ab">Abbrechen</button></div>
+                <div class="tz-vorschau">${tzSvg(z, 90)}</div>
+                <div class="formular">
+                <label class="feld halb"><span>Grundzeichen</span><select data-k="g">${opt(TZ_GRUND, z.g)}</select></label>
+                ${z.g === 'symbol' ? `<label class="feld halb"><span>Darstellung</span><select data-k="s">${opt(TZ_SYMBOL, z.s)}</select></label>` : ''}
+                ${['einheit', 'befehl', 'stelle', 'fahrzeug'].includes(z.g) ? `<label class="feld halb"><span>Organisation (Farbe)</span><select data-k="o">${opt(Object.fromEntries(Object.entries(TZ_ORG).map(([k, v]) => [k, v.name])), z.o)}</select></label>
+                    <label class="feld halb"><span>Fähigkeit</span><select data-k="f">${opt(TZ_FAEHIG, z.f)}</select></label>
+                    <label class="feld halb"><span>Größe</span><select data-k="gr">${opt(TZ_GROESSE, z.gr)}</select></label>` : ''}
+                ${z.g === 'person' ? `<label class="feld halb"><span>Zustand</span><select data-k="zu">${opt(TZ_ZUSTAND, z.zu)}</select></label>
+                    <label class="feld halb"><span>Anzahl (z. B. ?3)</span><input data-k="n" maxlength="6" value="${esc(z.n)}" autocomplete="off"></label>` : ''}
+                ${z.g !== 'symbol' && z.g !== 'person' ? `<label class="feld halb"><span>Text im Zeichen (kurz)</span><input data-k="t" maxlength="6" value="${esc(z.t)}" autocomplete="off"></label>` : ''}
+                <label class="feld"><span>Beschriftung darunter</span><input data-k="b" maxlength="30" value="${esc(z.b)}" autocomplete="off"></label>
+                </div>
+                <div class="reihe mt"><button class="knopf" data-d="ok">Auswählen</button></div></div>`;
+        };
+        zeichne();
+        document.body.appendChild(d);
+        // nur Auswahllisten bauen das Formular neu (Textfelder ändern nur die Vorschau, sonst geht der nächste Tipp verloren)
+        d.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k || ev.target.tagName !== 'SELECT') return; z = tzSauber({ ...z, [k]: ev.target.value }); zeichne(); });
+        d.addEventListener('input', (ev) => { const k = ev.target.dataset.k; if (!k || ev.target.tagName !== 'INPUT') return; z = tzSauber({ ...z, [k]: ev.target.value }); const v = $('.tz-vorschau', d); if (v) v.innerHTML = tzSvg(z, 90); });
+        d.addEventListener('click', (ev) => {
+            const b = ev.target.closest('button');
+            if (b && b.dataset.d === 'ab') { d.remove(); fertig(null); }
+            if (b && b.dataset.d === 'ok') { d.remove(); fertig(z); }
+        });
+    });
+    $('#zeichenwahl').addEventListener('click', async (ev) => {
+        const r = ev.target.closest('[data-tzg]');
+        if (r) { ev.stopPropagation(); tzGruppe = Number(r.dataset.tzg); zeichenWahl(); return; }
+        const b = ev.target.closest('[data-tz]');
+        if (!b) return;
+        ev.stopPropagation();
+        if (b.dataset.tz === 'eigen') {
+            const z = await zeichenBauen();
+            if (z) { tzAktiv = { vorlage: 'eigen', z }; toast('Jetzt auf die Karte tippen'); }
+        } else {
+            const [gi, i] = b.dataset.tz.split('-').map(Number);
+            const v = TZ_VORLAGEN[gi].liste[i];
+            tzAktiv = { vorlage: b.dataset.tz, z: tzSauber(v.z), frage: v.frage, vor: v.vor || '' };
+            toast(`${v.name}: jetzt auf die Karte tippen`);
+        }
+        zeichenWahl();
+    });
+    // Formen: Punkte für Gerade, Pfeil, Kreis und Rechteck (aus Bildschirmpunkten a, b)
+    const formPunkte = (a, b) => {
+        const ll = (x, y) => { const p = karte.containerPointToLatLng(L.point(x, y)); return [+p.lat.toFixed(7), +p.lng.toFixed(7)]; };
+        if (form === 'gerade') return [ll(a.x, a.y), ll(b.x, b.y)];
+        if (form === 'pfeil') {
+            const w = Math.atan2(b.y - a.y, b.x - a.x), l = Math.min(28, Math.max(12, a.distanceTo(b) * 0.25));
+            return [ll(a.x, a.y), ll(b.x, b.y), ll(b.x - l * Math.cos(w - 0.45), b.y - l * Math.sin(w - 0.45)), ll(b.x, b.y), ll(b.x - l * Math.cos(w + 0.45), b.y - l * Math.sin(w + 0.45))];
+        }
+        if (form === 'rechteck') return [ll(a.x, a.y), ll(b.x, a.y), ll(b.x, b.y), ll(a.x, b.y), ll(a.x, a.y)];
+        if (form === 'kreis') {
+            const r = a.distanceTo(b), aus = [];
+            for (let i = 0; i <= 48; i++) { const w = (i / 48) * 2 * Math.PI; aus.push(ll(a.x + r * Math.cos(w), a.y + r * Math.sin(w))); }
+            return aus;
+        }
+        return null;
+    };
+
     const massLabel = (x, laufend) => {
         const l = geoLaenge(x.p);
         const html = `<span ${laufend ? '' : `data-el="${esc(x.id)}" data-mass="${Math.round(l)}"`} style="color:${FARBE_MASS};border-color:${FARBE_MASS}">${meterText(l)} · ${Math.ceil(l / 20)} B</span>`;
@@ -778,7 +880,15 @@ function karteTab(e, el) {
     function zeichneAlles() {
         schicht.clearLayers();
         for (const x of elemente) {
-            if (x.typ === 'linie') L.polyline(x.p, { color: x.f, weight: x.w, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(schicht);
+            if (x.typ === 'linie') L.polyline(x.p, { color: x.f, weight: x.w, lineCap: 'round', lineJoin: 'round', interactive: false, dashArray: x.d ? `${x.w * 2.5} ${x.w * 2}` : null }).addTo(schicht);
+            if (x.typ === 'zeichen') {
+                const m = L.marker(x.p, {
+                    draggable: modus === 'ansehen', autoPan: true, keyboard: false,
+                    icon: L.divIcon({ className: 'kt kz', html: `<div data-el="${esc(x.id)}">${tzSvg(x.z, 46)}${x.z.b ? `<span>${esc(x.z.b)}</span>` : ''}</div>`, iconSize: null }),
+                }).addTo(schicht);
+                m.on('dragend', () => { const p = m.getLatLng(); x.p = [+p.lat.toFixed(7), +p.lng.toFixed(7)]; sichere(); });
+                m.on('click', () => { if (modus === 'ansehen') zeichenAendern(x.id); });
+            }
             if (x.typ === 'mass' && x.p.length > 1) {
                 L.polyline(x.p, { color: FARBE_MASS, weight: 4, dashArray: '10 7', interactive: false }).addTo(schicht);
                 const m = massLabel(x).addTo(schicht);
@@ -872,6 +982,12 @@ function karteTab(e, el) {
     zeichneEbenen();
     zeichneAlles();
     ebenenPanel();
+    DB.einst('kartenZeichen').then((an) => {
+        zeichenAn = !!an;
+        const k = $('[data-modus="zeichen"]');
+        if (k) k.hidden = !zeichenAn;
+        $('#formwahl').hidden = !(zeichenAn && modus === 'stift');
+    });
 
     let panelWarOffen = false;
     const setzeModus = (m) => {
@@ -883,6 +999,9 @@ function karteTab(e, el) {
         if (m === 'messen' && !mess) mess = { p: [] };
         $$('[data-modus]').forEach((b) => b.classList.toggle('an', b.dataset.modus === m));
         $('#textwahl').hidden = m !== 'text';
+        $('#formwahl').hidden = !(zeichenAn && m === 'stift');
+        $('#zeichenwahl').hidden = m !== 'zeichen';
+        if (m === 'zeichen') zeichenWahl();
         $('#modus-hilfe').textContent = hilfe[m];
         if (m === 'ansehen') { karte.dragging.enable(); karte.touchZoom.enable(); } else { karte.dragging.disable(); karte.touchZoom.disable(); }
         messLeiste();
@@ -904,6 +1023,8 @@ function karteTab(e, el) {
         if (b.dataset.modus) setzeModus(b.dataset.modus);
         if (b.dataset.farbe) { farbe = b.dataset.farbe; $$('.farbe').forEach((x) => x.classList.toggle('an', x === b)); }
         if (b.dataset.breite) { breite = Number(b.dataset.breite); $$('[data-breite]').forEach((x) => x.classList.toggle('an', x === b)); }
+        if (b.dataset.form) { form = b.dataset.form; $$('[data-form]').forEach((x) => x.classList.toggle('an', x === b)); }
+        if (b.dataset.strich) { gestrichelt = !gestrichelt; b.classList.toggle('an', gestrichelt); }
         if (b.dataset.text !== undefined) {
             textWahl = b.dataset.text;
             $$('[data-text]').forEach((x) => x.classList.toggle('an', x === b));
@@ -973,6 +1094,18 @@ function karteTab(e, el) {
             zeichneAlles(); messLeiste();
             return;
         }
+        if (modus === 'zeichen') {
+            ev.stopPropagation(); ev.preventDefault();
+            if (label) { const x = elemente.find((y) => y.id === label.dataset.el); if (x && x.typ === 'zeichen') { zeichenAendern(x.id); return; } }
+            if (!tzAktiv) { toast('Zuerst ein Zeichen auswählen'); return; }
+            const z = { ...tzAktiv.z };
+            if (tzAktiv.frage === 'b') { const t = prompt('Beschriftung (z. B. HLF 1), leer = ohne:', tzAktiv.vor); if (t === null) return; z.b = t.trim(); }
+            if (tzAktiv.frage === 'n') { const t = prompt('Anzahl (z. B. 2 oder ?3), leer = ohne:', tzAktiv.vor); if (t === null) return; z.n = t.trim(); }
+            if (tzAktiv.frage === 't') { const t = prompt('Kurztext im Zeichen (z. B. GS, Gas), leer = ohne:', tzAktiv.vor); if (t === null) return; z.t = t.trim(); }
+            elemente.push({ id: neueId(), typ: 'zeichen', z: tzSauber(z), p: rund(punkt(ev)) });
+            zeichneAlles(); sichere();
+            return;
+        }
         if (modus === 'text') {
             ev.stopPropagation(); ev.preventDefault();
             if (label) { textAendern(label.dataset.el); return; }
@@ -992,11 +1125,19 @@ function karteTab(e, el) {
         zeiger = ev.pointerId;
         box.setPointerCapture && box.setPointerCapture(ev.pointerId);
         strich = { id: neueId(), typ: 'linie', f: farbe, w: breite, p: [rund(punkt(ev))] };
-        linie = L.polyline(strich.p, { color: farbe, weight: breite, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(schicht);
+        if (zeichenAn && gestrichelt) strich.d = true;
+        strich.form = zeichenAn && modus === 'stift' && form !== 'frei' ? form : null;
+        strich.start = cpunkt(ev);
+        linie = L.polyline(strich.p, { color: farbe, weight: breite, lineCap: 'round', lineJoin: 'round', interactive: false, dashArray: strich.d ? `${breite * 2.5} ${breite * 2}` : null }).addTo(schicht);
     }, true);
     box.addEventListener('pointermove', (ev) => {
         if (ev.pointerId !== zeiger || !strich) return;
         ev.stopPropagation(); ev.preventDefault();
+        if (strich.form) {
+            const pts = formPunkte(strich.start, cpunkt(ev));
+            if (pts) { strich.p = pts; if (!rahmen) rahmen = requestAnimationFrame(() => { rahmen = 0; linie && linie.setLatLngs(strich.p); }); }
+            return;
+        }
         const p = punkt(ev);
         const letzter = strich.p[strich.p.length - 1];
         const a1 = karte.latLngToContainerPoint(L.latLng(letzter[0], letzter[1])), a2 = karte.latLngToContainerPoint(p);
@@ -1008,6 +1149,7 @@ function karteTab(e, el) {
         if (ev.pointerId !== zeiger) return;
         ev.stopPropagation();
         zeiger = null;
+        if (strich) { delete strich.form; delete strich.start; }
         if (strich && strich.p.length > 1) { elemente.push(strich); sichere(); } else if (linie) schicht.removeLayer(linie);
         strich = null; linie = null;
         zeichneAlles();
@@ -3027,8 +3169,11 @@ function bereinigeEinsatz(x) {
         if (el.typ === 'text') { const p = punkt(el.p); return p ? { id: str(el.id, 100) || neueId(), typ: 'text', t: str(el.t, 40), f: /^#[0-9a-f]{3,8}$/i.test(el.f) ? el.f : '#d32f2f', p } : null; }
         if (el.typ === 'linie' || el.typ === 'mass') {
             const p = (Array.isArray(el.p) ? el.p : []).map(punkt).filter((y) => y);
-            return p.length > 1 ? { id: str(el.id, 100) || neueId(), typ: el.typ, p, f: /^#[0-9a-f]{3,8}$/i.test(el.f) ? el.f : '#d32f2f', w: Math.min(20, Math.max(1, zahl(el.w) || 4)) } : null;
+            const y = p.length > 1 ? { id: str(el.id, 100) || neueId(), typ: el.typ, p, f: /^#[0-9a-f]{3,8}$/i.test(el.f) ? el.f : '#d32f2f', w: Math.min(20, Math.max(1, zahl(el.w) || 4)) } : null;
+            if (y && el.typ === 'linie' && el.d === true) y.d = true;
+            return y;
         }
+        if (el.typ === 'zeichen') { const p = punkt(el.p); return p ? { id: str(el.id, 100) || neueId(), typ: 'zeichen', z: tzSauber(el.z), p } : null; }
         return null;
     }).filter((y) => y);
     e.karte = { ...(x.karte && typeof x.karte === 'object' ? x.karte : {}), elemente };
@@ -3414,9 +3559,11 @@ async function kartenBild(e, breite = 1400, hoehe = 900, ebeneId) {
     for (const x of ((e.karte && e.karte.elemente) || [])) {
         if (x.typ === 'linie') {
             g.strokeStyle = x.f; g.lineWidth = x.w * 1.4;
+            g.setLineDash(x.d ? [x.w * 3.5, x.w * 2.8] : []);
             g.beginPath();
             x.p.forEach((p, i) => { const [px, py] = P(p); if (i) g.lineTo(px, py); else g.moveTo(px, py); });
             g.stroke();
+            g.setLineDash([]);
         }
         if (x.typ === 'mass' && x.p.length > 1) {
             g.strokeStyle = FARBE_MASS; g.lineWidth = 5; g.setLineDash([14, 10]);
@@ -3431,6 +3578,26 @@ async function kartenBild(e, breite = 1400, hoehe = 900, ebeneId) {
     for (const x of ((e.karte && e.karte.elemente) || [])) {
         if (x.typ === 'mass' && x.p.length > 1) { const l = geoLaenge(x.p); schild(`${meterText(l)} · ${Math.ceil(l / 20)} B`, x.p[x.p.length - 1], FARBE_MASS, 19); }
         if (x.typ === 'text') schild(x.t, x.p, x.f);
+    }
+    // Taktische Zeichen (als Bild aus dem SVG)
+    for (const x of ((e.karte && e.karte.elemente) || [])) {
+        if (x.typ !== 'zeichen') continue;
+        const z = tzSauber(x.z), [px, py] = P(x.p);
+        const bild = await new Promise((res) => {
+            const img = new Image();
+            img.onload = () => res(img); img.onerror = () => res(null);
+            img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(tzSvg({ ...z, anf: false }, 128))}`;
+        });
+        if (bild) {
+            g.save(); g.translate(px, py); if (z.anf) g.rotate((-25 * Math.PI) / 180);
+            g.drawImage(bild, -40, -38, 80, 75); g.restore();
+        }
+        if (z.b) {
+            g.font = 'bold 17px -apple-system, Helvetica, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+            const w = g.measureText(z.b).width + 12;
+            g.fillStyle = 'rgba(255,255,255,.92)'; g.fillRect(px - w / 2, py + 40, w, 24);
+            g.fillStyle = '#1a1a1a'; g.fillText(z.b, px, py + 52);
+        }
     }
     g.font = '16px -apple-system, Helvetica, sans-serif'; g.textAlign = 'right'; g.fillStyle = 'rgba(0,0,0,.7)';
     g.fillText(`Karte: ${k.attr}`, breite - 10, hoehe - 14);
@@ -3798,6 +3965,8 @@ async function zeigeEinrichtung() {
                     <small>Zeigt geltende Warnungen des Deutschen Wetterdienstes für den Einsatzort (sonst Reken) oben auf der Übersicht. Daten über Bright Sky, ohne Gewähr; nur mit Internet.</small></div>
                 <div class="feld"><span>Schnellmeldungen im Ablauf</span><div class="chips"><button type="button" class="chip${(await DB.einst('schnellAn')) ? ' an' : ''}" id="e-schnell">Knöpfe anzeigen</button></div>
                     <small>Oben im Reiter Ablauf: ein Tipp, und die Meldung steht mit Uhrzeit im Ablauf, im Einsatzbericht und auf allen iPads.</small></div>
+                <div class="feld"><span>Taktische Zeichen und Formen in der Karte</span><div class="chips"><button type="button" class="chip${(await DB.einst('kartenZeichen')) ? ' an' : ''}" id="e-tz">Einschalten</button></div>
+                    <small>Werkzeug „Taktische Zeichen“ nach FwDV 100 (Fahrzeuge, Einheiten, Führung, Stellen, Gefahren, Personen, eigenes Zeichen) und beim Zeichnen Gerade, Pfeil, Kreis, Rechteck sowie gestrichelt für „geplant“.</small></div>
                 <div class="feld"><span>Karten offline (Reken und Umgebung)</span><div id="e-offline">${offlineHtml(await offlineStand())}</div></div>
                 <div class="feld"><span>Gefahrgut-Kachel</span><div class="chips"><button type="button" class="chip${appStart.ggStichwort ? ' an' : ''}" id="e-gg-sw">Bei Stichwort GSG immer anzeigen</button></div>
                     <small>Eingeschaltet: Enthält das Stichwort „GSG“, erscheint auf der Übersicht die Kachel Gefahrgut mit dem Knopf zur Gefahrgut-App – auch wenn im Alarm keine UN-Nummer steht. Ausgeschaltet: Kachel nur, wenn der Adapter eine UN-Nummer aus der Gefahrgut-Liste erkannt hat.</small></div>
@@ -3962,7 +4131,7 @@ async function zeigeEinrichtung() {
     $('#e-gg-kurz').onchange = appStartSichern;
     $('#e-bericht-an').onchange = appStartSichern;
     $('#e-bericht-kurz').onchange = appStartSichern;
-    for (const [id, key] of [['#e-dwd', 'dwdAn'], ['#e-schnell', 'schnellAn']]) {
+    for (const [id, key] of [['#e-dwd', 'dwdAn'], ['#e-schnell', 'schnellAn'], ['#e-tz', 'kartenZeichen']]) {
         $(id).onclick = async () => { const an = !$(id).classList.contains('an'); await DB.setzeEinst(key, an); $(id).classList.toggle('an', an); };
     }
     const offNeu = async () => { const x = $('#e-offline'); if (x) { x.innerHTML = offlineHtml(await offlineStand()); offlineFortschritt(); } };
