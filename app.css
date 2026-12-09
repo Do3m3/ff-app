@@ -578,3 +578,46 @@ table.tab input { min-height: 40px; }
 .tz-knopf span { margin-top: 2px; text-align: center; }
 .tz-vorschau { display: flex; justify-content: center; padding: 8px 0; }
 .kz span { transform: none; display: inline-block; }
+
+/* Werkzeugleiste (Karte und Arbeitsblatt): Werkzeuge in einer Zeile, Optionen nur für das gewählte Werkzeug */
+.werkzeuge.wl { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 8px; }
+.wl-werkzeuge { display: flex; gap: 4px; align-items: stretch; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.wl-luecke { flex: 1 0 8px; }
+.wz {
+    flex: 0 0 auto; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    min-width: 66px; min-height: 52px; padding: 4px 6px; border: 0; border-radius: 10px; background: transparent;
+    color: var(--text2); font-size: 12px; line-height: 1.1; cursor: pointer;
+}
+.wz.an { background: var(--text); color: var(--hg); }
+.wz.punkt::after { content: ''; position: absolute; top: 6px; right: 14px; width: 8px; height: 8px; border-radius: 50%; background: #d32f2f; }
+.wl-optionen { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; padding-bottom: 8px; border-bottom: 1px solid var(--linie); }
+.wl-gruppe { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.wl-gruppe.tz-wahl { display: block; flex-basis: 100%; min-width: 0; }
+.wl-hilfe { padding: 2px 4px 6px; border-bottom: 1px solid var(--linie); }
+.wl-mehr {
+    position: absolute; right: 8px; bottom: calc(100% + 6px); z-index: 900; min-width: 250px;
+    display: flex; flex-direction: column; background: var(--flaeche); border: 1px solid var(--linie);
+    border-radius: 12px; box-shadow: 0 6px 20px rgba(0, 0, 0, .22); padding: 4px;
+}
+.wl-mehr button { text-align: left; min-height: 46px; padding: 0 14px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font-size: 16px; cursor: pointer; }
+.wl-mehr button.an { font-weight: 600; }
+.wl-mehr button.rot-text { color: #c62828; border-top: 1px solid var(--linie); border-radius: 0 0 8px 8px; }
+.zb-werkzeuge.wl { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.zb-werkzeuge .wz { min-height: 46px; min-width: 60px; }
+.zb-werkzeuge .wl-optionen { flex: 1 1 260px; border-bottom: 0; padding: 0; }
+.zb-werkzeuge .wl-rechts { margin-left: auto; }
+.zb-werkzeuge .wl-hilfe { flex-basis: 100%; border-bottom: 0; padding: 0 4px; }
+.zb-tz { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; pointer-events: none; z-index: 2; }
+.zb-tz svg { width: 100%; height: auto; display: block; }
+.zb-tz span { margin-top: 1px; padding: 0 4px; background: rgba(255, 255, 255, .9); border-radius: 4px; color: #111; font-weight: 600; white-space: nowrap; line-height: 1.2; }
+.zb.zb-tzmodus .zb-tz { pointer-events: auto; cursor: grab; }
+.zb-tz-ebene { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.zb-werkzeuge .wl-optionen .chip { min-height: 32px; padding: 0 10px; font-size: 14px; }
+.zb-werkzeuge .wl-optionen .farbe { width: 32px; height: 32px; }
+.zb-werkzeuge .wl-optionen .trenner { width: 1px; align-self: stretch; background: var(--linie); margin: 0 2px; }
+/* breite Optionen (Formen, Zeichenauswahl) in eine eigene Zeile unter die Werkzeuge */
+.zb-werkzeuge .wl-rechts { order: 1; }
+.zb-werkzeuge .wl-hilfe { order: 3; }
+.zb-werkzeuge:has(#zb-zeichenwahl:not([hidden])) .wl-optionen,
+.zb-werkzeuge:has(#zb-formen:not([hidden])) .wl-optionen { order: 2; flex-basis: 100%; }
+.wl-optionen .farbe { width: 32px; height: 32px; }

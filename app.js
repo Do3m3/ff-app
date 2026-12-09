@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.27.0';
+const APP_VERSION = '1.28.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -643,6 +643,146 @@ function pumpenDialog(laengeStart) {
     rechne();
 }
 
+// ---------- Gemeinsame Werkzeugleiste (Karte und Arbeitsblatt) ----------
+// Oben bzw. unten die Werkzeuge (immer genau eins aktiv), daneben nur die Optionen des gewählten Werkzeugs.
+const WL_ICON = {
+    ansehen: '<path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>',
+    stift: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/>',
+    zeichen: '<path d="M5 21V4h12l-2.5 4L17 12H5"/>',
+    text: '<path d="M5 7V4h14v3M12 4v16M9 20h6"/>',
+    messen: '<path d="M3 17L17 3l4 4L7 21z"/><path d="M7.5 12.5l2 2M10.5 9.5l2 2M13.5 6.5l2 2"/>',
+    radierer: '<path d="M8 20h12"/><path d="M4.6 15.4l9-9a2 2 0 012.8 0l2.2 2.2a2 2 0 010 2.8L12 18H7.2z"/><path d="M9 10l5 5"/>',
+    zurueck: '<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/>',
+    mehr: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
+    hilfe: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.5 2.5 0 114 2.1c-1 .6-1.6 1.2-1.6 2.4M12 17h.01"/>',
+    finger: '<path d="M8 13V5.5a1.5 1.5 0 013 0V12M11 11.5v-2a1.5 1.5 0 013 0V12M14 10.5a1.5 1.5 0 013 0V12M17 11.5a1.5 1.5 0 013 0V16a5 5 0 01-5 5h-2a6 6 0 01-5-2.7L5 14.5a1.5 1.5 0 012.5-1.6l.5.6"/>',
+};
+const wlIcon = (n) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${WL_ICON[n] || ''}</svg>`;
+const wlKnopf = (attr, icon, name, extra = '') => `<button type="button" class="wz" ${attr} ${extra}>${wlIcon(icon)}<span>${esc(name)}</span></button>`;
+const WL_FORMEN = [['frei', 'Frei'], ['gerade', 'Gerade'], ['pfeil', 'Pfeil'], ['kreis', 'Kreis'], ['rechteck', 'Rechteck']];
+const wlFormenHtml = (attr, form, gestrichelt) => `${WL_FORMEN.map(([k, n]) => `<button type="button" class="chip${k === form ? ' an' : ''}" ${attr}="${k}">${n}</button>`).join('')}`
+    + `<span class="trenner"></span><button type="button" class="chip${gestrichelt ? ' an' : ''}" ${attr === 'data-form' ? 'data-strich' : 'data-zb-strich'}="gestrichelt" title="gestrichelt = geplant">gestrichelt</button>`;
+/** Nur die Optionen des gewählten Werkzeugs zeigen; bedingt[id] = false blendet eine Gruppe zusätzlich aus */
+function wlOptionen(root, modus, bedingt = {}) {
+    let sichtbar = false;
+    $$('[data-fuer]', root).forEach((g) => {
+        const an = g.dataset.fuer.split(' ').includes(modus) && bedingt[g.id] !== false;
+        g.hidden = !an;
+        if (an) sichtbar = true;
+    });
+    const o = $('.wl-optionen', root);
+    if (o) o.hidden = !sichtbar;
+}
+/** Punkte einer Form in Bildschirm-Pixeln (a = Startpunkt, b = aktueller Punkt) */
+function formPunkteXY(form, ax, ay, bx, by) {
+    if (form === 'gerade') return [[ax, ay], [bx, by]];
+    if (form === 'pfeil') {
+        const w = Math.atan2(by - ay, bx - ax), l = Math.min(28, Math.max(12, Math.hypot(bx - ax, by - ay) * 0.25));
+        return [[ax, ay], [bx, by], [bx - l * Math.cos(w - 0.45), by - l * Math.sin(w - 0.45)], [bx, by], [bx - l * Math.cos(w + 0.45), by - l * Math.sin(w + 0.45)]];
+    }
+    if (form === 'rechteck') return [[ax, ay], [bx, ay], [bx, by], [ax, by], [ax, ay]];
+    if (form === 'kreis') {
+        const r = Math.hypot(bx - ax, by - ay), aus = [];
+        for (let i = 0; i <= 48; i++) { const w = (i / 48) * 2 * Math.PI; aus.push([ax + r * Math.cos(w), ay + r * Math.sin(w)]); }
+        return aus;
+    }
+    return null;
+}
+
+// ----- Taktische Zeichen: Auswahl und Dialoge (Karte und Arbeitsblatt) -----
+/** Auswahl: Gruppen als Reiter, darunter ein waagerechter Streifen mit den Zeichen. st = { gruppe, aktiv } */
+function tzPaletteHtml(st) {
+    const g = TZ_VORLAGEN[st.gruppe] || TZ_VORLAGEN[0];
+    return `<div class="tz-reiter">${TZ_VORLAGEN.map((x, i) => `<button type="button" class="chip klein${i === st.gruppe ? ' an' : ''}" data-tzg="${i}">${esc(x.gruppe)}</button>`).join('')}<button type="button" class="chip klein${st.aktiv && st.aktiv.vorlage === 'eigen' ? ' an' : ''}" data-tz="eigen">Eigenes Zeichen …</button></div>
+        <div class="tz-liste">${g.liste.map((v, i) => `<button type="button" class="tz-knopf${st.aktiv && st.aktiv.vorlage === `${st.gruppe}-${i}` ? ' an' : ''}" data-tz="${st.gruppe}-${i}" title="${esc(v.name)}">${tzSvg(v.z, 34)}<span>${esc(v.name)}</span></button>`).join('')}</div>`;
+}
+/** Klick in der Auswahl auswerten. Liefert true, wenn st geändert wurde (dann neu zeichnen). */
+async function tzPaletteKlick(ev, st, wo) {
+    const r = ev.target.closest('[data-tzg]');
+    if (r) { st.gruppe = Number(r.dataset.tzg); return true; }
+    const b = ev.target.closest('[data-tz]');
+    if (!b) return false;
+    if (b.dataset.tz === 'eigen') {
+        const z = await tzBauenDialog(st.aktiv && st.aktiv.vorlage === 'eigen' ? st.aktiv.z : null);
+        if (z) { st.aktiv = { vorlage: 'eigen', z }; toast(`Jetzt auf ${wo} tippen`); }
+        return true;
+    }
+    const [gi, i] = b.dataset.tz.split('-').map(Number);
+    const v = TZ_VORLAGEN[gi] && TZ_VORLAGEN[gi].liste[i];
+    if (!v) return false;
+    st.aktiv = { vorlage: b.dataset.tz, z: tzSauber(v.z), frage: v.frage, vor: v.vor || '' };
+    toast(`${v.name}: jetzt auf ${wo} tippen`);
+    return true;
+}
+/** Vor dem Setzen je nach Vorlage nach Beschriftung, Anzahl oder Kurztext fragen. Liefert das Zeichen oder null (Abbruch). */
+function tzSetzenFragen(aktiv) {
+    const z = { ...aktiv.z };
+    const fr = { b: ['Beschriftung (z. B. HLF 1), leer = ohne:', 'b'], n: ['Anzahl (z. B. 2 oder ?3), leer = ohne:', 'n'], t: ['Kurztext im Zeichen (z. B. GS, Gas), leer = ohne:', 't'] }[aktiv.frage];
+    if (fr) { const t = prompt(fr[0], aktiv.vor); if (t === null) return null; z[fr[1]] = t.trim(); }
+    return tzSauber(z);
+}
+/** Gesetztes Zeichen ändern. Liefert { aktion: 'ok' | 'weg', z } oder null. */
+function tzAendernDialog(z0) {
+    return new Promise((fertig) => {
+        let z = tzSauber(z0);
+        const d = document.createElement('div');
+        d.className = 'dlg-hg';
+        d.innerHTML = `<div class="dlg" role="dialog" aria-label="Taktisches Zeichen"><div class="dlg-kopf"><h2>${esc(tzName(z))}</h2><button class="knopf zweit klein" data-d="zu">Schließen</button></div>
+            <div class="tz-vorschau">${tzSvg(z, 72)}</div>
+            <label class="feld"><span>Beschriftung</span><input id="tz-b" maxlength="30" value="${esc(z.b || '')}" autocomplete="off"></label>
+            ${z.g === 'person' ? `<label class="feld"><span>Anzahl</span><input id="tz-n" maxlength="6" value="${esc(z.n || '')}" autocomplete="off"></label>` : ''}
+            <div class="reihe mt"><button class="knopf" data-d="ok">Übernehmen</button>
+                ${['fahrzeug', 'einheit'].includes(z.g) ? `<button class="knopf zweit" data-d="anf">${z.anf ? 'Im Einsatz' : 'Auf Anfahrt'}</button>` : ''}
+                <button class="knopf zweit rot-text" data-d="weg">Löschen</button></div></div>`;
+        document.body.appendChild(d);
+        d.addEventListener('click', (ev) => {
+            const b = ev.target.closest('button');
+            if (ev.target === d || (b && b.dataset.d === 'zu')) { d.remove(); fertig(null); return; }
+            if (!b) return;
+            const felder = () => ({ ...z, b: $('#tz-b', d).value.trim(), n: $('#tz-n', d) ? $('#tz-n', d).value.trim() : z.n });
+            d.remove();
+            if (b.dataset.d === 'weg') fertig({ aktion: 'weg', z });
+            if (b.dataset.d === 'anf') fertig({ aktion: 'ok', z: tzSauber({ ...felder(), anf: !z.anf }) });
+            if (b.dataset.d === 'ok') fertig({ aktion: 'ok', z: tzSauber(felder()) });
+        });
+    });
+}
+/** Eigenes Zeichen nach dem Aufbau zusammenstellen. Liefert das Zeichen oder null. */
+function tzBauenDialog(start) {
+    return new Promise((fertig) => {
+        let z = tzSauber(start || { g: 'einheit', o: 'fw' });
+        const opt = (tab, wert) => Object.entries(tab).map(([k, n]) => `<option value="${k}"${k === wert ? ' selected' : ''}>${esc(n)}</option>`).join('');
+        const d = document.createElement('div');
+        d.className = 'dlg-hg';
+        const zeichne = () => {
+            d.innerHTML = `<div class="dlg" role="dialog" aria-label="Eigenes Zeichen"><div class="dlg-kopf"><h2>Eigenes Zeichen</h2><button class="knopf zweit klein" data-d="ab">Abbrechen</button></div>
+                <div class="tz-vorschau">${tzSvg(z, 90)}</div>
+                <div class="formular">
+                <label class="feld halb"><span>Grundzeichen</span><select data-k="g">${opt(TZ_GRUND, z.g)}</select></label>
+                ${z.g === 'symbol' ? `<label class="feld halb"><span>Darstellung</span><select data-k="s">${opt(TZ_SYMBOL, z.s)}</select></label>` : ''}
+                ${['einheit', 'befehl', 'stelle', 'fahrzeug'].includes(z.g) ? `<label class="feld halb"><span>Organisation (Farbe)</span><select data-k="o">${opt(Object.fromEntries(Object.entries(TZ_ORG).map(([k, v]) => [k, v.name])), z.o)}</select></label>
+                    <label class="feld halb"><span>Fähigkeit</span><select data-k="f">${opt(TZ_FAEHIG, z.f)}</select></label>
+                    <label class="feld halb"><span>Größe</span><select data-k="gr">${opt(TZ_GROESSE, z.gr)}</select></label>` : ''}
+                ${z.g === 'person' ? `<label class="feld halb"><span>Zustand</span><select data-k="zu">${opt(TZ_ZUSTAND, z.zu)}</select></label>
+                    <label class="feld halb"><span>Anzahl (z. B. ?3)</span><input data-k="n" maxlength="6" value="${esc(z.n)}" autocomplete="off"></label>` : ''}
+                ${z.g !== 'symbol' && z.g !== 'person' ? `<label class="feld halb"><span>Text im Zeichen (kurz)</span><input data-k="t" maxlength="6" value="${esc(z.t)}" autocomplete="off"></label>` : ''}
+                <label class="feld"><span>Beschriftung darunter</span><input data-k="b" maxlength="30" value="${esc(z.b)}" autocomplete="off"></label>
+                </div>
+                <div class="reihe mt"><button class="knopf" data-d="ok">Auswählen</button></div></div>`;
+        };
+        zeichne();
+        document.body.appendChild(d);
+        // nur Auswahllisten bauen das Formular neu (Textfelder ändern nur die Vorschau, sonst geht der nächste Tipp verloren)
+        d.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k || ev.target.tagName !== 'SELECT') return; z = tzSauber({ ...z, [k]: ev.target.value }); zeichne(); });
+        d.addEventListener('input', (ev) => { const k = ev.target.dataset.k; if (!k || ev.target.tagName !== 'INPUT') return; z = tzSauber({ ...z, [k]: ev.target.value }); const v = $('.tz-vorschau', d); if (v) v.innerHTML = tzSvg(z, 90); });
+        d.addEventListener('click', (ev) => {
+            const b = ev.target.closest('button');
+            if (b && b.dataset.d === 'ab') { d.remove(); fertig(null); }
+            if (b && b.dataset.d === 'ok') { d.remove(); fertig(z); }
+        });
+    });
+}
+
 function karteTab(e, el) {
     const a = e.alarm || {};
     el.style.padding = '0';
@@ -653,30 +793,36 @@ function karteTab(e, el) {
         <div id="karte"></div>
         <div class="karte-hinweis" id="karte-hinweis" hidden></div>
         <select id="kartenwahl" class="kartenwahl" aria-label="Kartenart">${Object.entries(KARTEN).map(([id, k]) => `<option value="${id}" ${id === ebeneId ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}</select>
-        <div class="werkzeuge" id="werkzeuge">
+        <div class="werkzeuge wl" id="werkzeuge">
             <div class="ebenen-panel" id="ebenen-panel" hidden></div>
-            <button class="chip an" data-modus="ansehen">Verschieben</button>
-            <button class="chip" data-modus="stift">Zeichnen</button>
-            <button class="chip" data-modus="text">Beschriften</button>
-            <button class="chip" data-modus="zeichen" hidden>Taktische Zeichen</button>
-            <button class="chip" data-modus="messen">Messen</button>
-            <button class="chip" data-modus="radierer">Radierer</button>
-            <span class="trenner"></span>
-            ${FARBEN.map((f, i) => `<button class="farbe${i === 0 ? ' an' : ''}" data-farbe="${f}" style="background:${f}" aria-label="Farbe"></button>`).join('')}
-            <button class="chip" data-breite="3">dünn</button><button class="chip an" data-breite="6">dick</button>
-            <span class="trenner"></span>
-            <button class="chip" data-aktion="zurueck">Rückgängig</button>
-            <button class="chip" data-aktion="leeren">Alles löschen</button>
-            <button class="chip" data-aktion="zentrieren">Einsatzort</button>
-            <span class="trenner"></span>
-            <button class="chip" data-aktion="ebenen" id="ebenen-knopf">Ebenen</button>
-            <button class="chip" data-aktion="pumpen">Pumpenrechner</button>
-            <button class="chip" data-aktion="hydranten">Hydranten (Field Maps)</button>
-            <div class="chips" id="textwahl" hidden style="flex-basis:100%">${texte.map((t) => `<button class="chip" data-text="${esc(t)}">${esc(t)}</button>`).join('')}<button class="chip" data-text="">Eigener Text …</button></div>
-            <div class="mess-leiste" id="mess-leiste" hidden style="flex-basis:100%"></div>
-            <div class="chips" id="formwahl" hidden style="flex-basis:100%">${[['frei', 'Frei'], ['gerade', 'Gerade'], ['pfeil', 'Pfeil'], ['kreis', 'Kreis'], ['rechteck', 'Rechteck']].map(([k, n], i) => `<button class="chip${i === 0 ? ' an' : ''}" data-form="${k}">${n}</button>`).join('')}<span class="trenner"></span><button class="chip" data-strich="gestrichelt">gestrichelt (geplant)</button></div>
-            <div class="tz-wahl" id="zeichenwahl" hidden style="flex-basis:100%"></div>
-            <div class="klein-text" id="modus-hilfe" style="flex-basis:100%">Finger verschiebt die Karte, der Apple Pencil zeichnet. Beschriftungen lassen sich mit dem Finger verschieben, antippen zum Ändern oder Löschen.</div>
+            <div class="klein-text wl-hilfe" id="modus-hilfe" hidden></div>
+            <div class="wl-optionen" hidden>
+                <div class="wl-gruppe" id="formwahl" data-fuer="stift">${wlFormenHtml('data-form', 'frei', false)}</div>
+                <div class="wl-gruppe" data-fuer="stift text">${FARBEN.map((f, i) => `<button type="button" class="farbe${i === 0 ? ' an' : ''}" data-farbe="${f}" style="background:${f}" aria-label="Farbe"></button>`).join('')}</div>
+                <div class="wl-gruppe" data-fuer="stift"><button type="button" class="chip" data-breite="3">dünn</button><button type="button" class="chip an" data-breite="6">dick</button></div>
+                <div class="wl-gruppe" id="textwahl" data-fuer="text">${texte.map((t) => `<button type="button" class="chip" data-text="${esc(t)}">${esc(t)}</button>`).join('')}<button type="button" class="chip" data-text="">Eigener Text …</button></div>
+                <div class="mess-leiste wl-gruppe" id="mess-leiste" data-fuer="messen"></div>
+                <div class="tz-wahl wl-gruppe" id="zeichenwahl" data-fuer="zeichen"></div>
+            </div>
+            <div class="wl-werkzeuge" role="toolbar" aria-label="Werkzeuge">
+                ${wlKnopf('data-modus="ansehen"', 'ansehen', 'Verschieben')}
+                ${wlKnopf('data-modus="stift"', 'stift', 'Zeichnen')}
+                ${wlKnopf('data-modus="zeichen"', 'zeichen', 'Zeichen', 'hidden')}
+                ${wlKnopf('data-modus="text"', 'text', 'Text')}
+                ${wlKnopf('data-modus="messen"', 'messen', 'Messen')}
+                ${wlKnopf('data-modus="radierer"', 'radierer', 'Radierer')}
+                <span class="wl-luecke"></span>
+                ${wlKnopf('data-aktion="zurueck"', 'zurueck', 'Zurück')}
+                ${wlKnopf('data-aktion="hilfe"', 'hilfe', 'Hilfe')}
+                ${wlKnopf('data-aktion="mehr"', 'mehr', 'Mehr', 'aria-haspopup="menu"')}
+            </div>
+            <div class="wl-mehr" id="wl-mehr" role="menu" hidden>
+                <button type="button" data-aktion="ebenen" id="ebenen-knopf">Ebenen (Absperrung, Keule)</button>
+                <button type="button" data-aktion="pumpen">Pumpenrechner</button>
+                <button type="button" data-aktion="hydranten">Hydranten (Field Maps)</button>
+                <button type="button" data-aktion="zentrieren">Zum Einsatzort</button>
+                <button type="button" class="rot-text" data-aktion="leeren">Alles löschen</button>
+            </div>
         </div>
     </div>`;
     if (!window.L) {
@@ -704,14 +850,14 @@ function karteTab(e, el) {
     let mess = null; // laufende Messung { p: [[lat, lon], …] }
     const hilfe = {
         ansehen: 'Finger verschiebt die Karte, der Apple Pencil zeichnet. Beschriftungen lassen sich mit dem Finger verschieben, antippen zum Ändern oder Löschen. Messung antippen = Pumpenrechner.',
-        stift: 'Finger und Stift zeichnen. Zum Verschieben der Karte auf „Verschieben“ wechseln.',
+        stift: 'Finger und Stift zeichnen. Zum Verschieben der Karte auf „Verschieben“ wechseln. Gestrichelt bedeutet „geplant“.',
         text: 'Text auswählen und auf die Karte tippen. Vorhandene Beschriftung antippen = ändern oder löschen.',
         messen: 'Punkte der Strecke nacheinander antippen (z. B. entlang der Straße). Länge und B-Schläuche erscheinen sofort.',
         radierer: 'Strich, Messung oder Beschriftung antippen, um sie zu löschen.',
         mitte: 'Auf die Karte tippen: dort liegt der Mittelpunkt für Absperrbereich und Ausbreitungskeule (z. B. Austrittsstelle).',
         zeichen: 'Zeichen auswählen und auf die Karte tippen. Gesetzte Zeichen im Modus „Verschieben“ mit dem Finger ziehen, antippen = Beschriftung, auf Anfahrt / im Einsatz, löschen.',
     };
-    let form = 'frei', gestrichelt = false, tzAktiv = null, zeichenAn = false; // Formen und taktische Zeichen (Einrichtung → Karte)
+    let form = 'frei', gestrichelt = false, zeichenAn = false; // Formen und taktische Zeichen (Einrichtung → Karte)
 
     // Speichern schreibt nur die eigenen Änderungen in den frischen Stand (Elemente von anderen iPads bleiben erhalten)
     let geladen = JSON.parse(JSON.stringify(elemente)), ebGeladen = JSON.stringify(eb);
@@ -764,100 +910,25 @@ function karteTab(e, el) {
     };
 
     // ----- Taktische Zeichen -----
-    const zeichenAendern = (id) => {
+    const zeichenAendern = async (id) => {
         const x = elemente.find((y) => y.id === id);
         if (!x || x.typ !== 'zeichen') return;
-        const d = document.createElement('div');
-        d.className = 'dlg-hg';
-        d.innerHTML = `<div class="dlg" role="dialog" aria-label="Taktisches Zeichen"><div class="dlg-kopf"><h2>${esc(tzName(x.z))}</h2><button class="knopf zweit klein" data-d="zu">Schließen</button></div>
-            <div class="tz-vorschau">${tzSvg(x.z, 72)}</div>
-            <label class="feld"><span>Beschriftung</span><input id="tz-b" maxlength="30" value="${esc(x.z.b || '')}" autocomplete="off"></label>
-            ${x.z.g === 'person' ? `<label class="feld"><span>Anzahl</span><input id="tz-n" maxlength="6" value="${esc(x.z.n || '')}" autocomplete="off"></label>` : ''}
-            <div class="reihe mt"><button class="knopf" data-d="ok">Übernehmen</button>
-                ${['fahrzeug', 'einheit'].includes(x.z.g) ? `<button class="knopf zweit" data-d="anf">${x.z.anf ? 'Im Einsatz' : 'Auf Anfahrt'}</button>` : ''}
-                <button class="knopf zweit rot-text" data-d="weg">Löschen</button></div></div>`;
-        document.body.appendChild(d);
-        d.addEventListener('click', (ev) => {
-            const b = ev.target.closest('button');
-            if (ev.target === d || (b && b.dataset.d === 'zu')) { d.remove(); return; }
-            if (!b) return;
-            if (b.dataset.d === 'weg') elemente = elemente.filter((y) => y.id !== id);
-            if (b.dataset.d === 'anf') x.z = tzSauber({ ...x.z, anf: !x.z.anf });
-            if (b.dataset.d === 'ok') x.z = tzSauber({ ...x.z, b: $('#tz-b', d).value.trim(), n: $('#tz-n', d) ? $('#tz-n', d).value.trim() : x.z.n });
-            d.remove(); zeichneAlles(); sichere();
-        });
+        const r = await tzAendernDialog(x.z);
+        if (!r) return;
+        if (r.aktion === 'weg') elemente = elemente.filter((y) => y.id !== id);
+        else x.z = r.z;
+        zeichneAlles(); sichere();
     };
-    let tzGruppe = 0;
-    const zeichenWahl = () => {
-        const w = $('#zeichenwahl');
-        const g = TZ_VORLAGEN[tzGruppe];
-        w.innerHTML = `<div class="tz-reiter">${TZ_VORLAGEN.map((x, i) => `<button type="button" class="chip klein${i === tzGruppe ? ' an' : ''}" data-tzg="${i}">${esc(x.gruppe)}</button>`).join('')}<button type="button" class="chip klein${tzAktiv && tzAktiv.vorlage === 'eigen' ? ' an' : ''}" data-tz="eigen">Eigenes Zeichen …</button></div>
-            <div class="tz-liste">${g.liste.map((v, i) => `<button type="button" class="tz-knopf${tzAktiv && tzAktiv.vorlage === `${tzGruppe}-${i}` ? ' an' : ''}" data-tz="${tzGruppe}-${i}" title="${esc(v.name)}">${tzSvg(v.z, 34)}<span>${esc(v.name)}</span></button>`).join('')}</div>`;
-    };
-    const zeichenBauen = () => new Promise((fertig) => {
-        let z = tzSauber(tzAktiv && tzAktiv.vorlage === 'eigen' ? tzAktiv.z : { g: 'einheit', o: 'fw' });
-        const opt = (tab, wert) => Object.entries(tab).map(([k, n]) => `<option value="${k}"${k === wert ? ' selected' : ''}>${esc(n)}</option>`).join('');
-        const d = document.createElement('div');
-        d.className = 'dlg-hg';
-        const zeichne = () => {
-            d.innerHTML = `<div class="dlg" role="dialog" aria-label="Eigenes Zeichen"><div class="dlg-kopf"><h2>Eigenes Zeichen</h2><button class="knopf zweit klein" data-d="ab">Abbrechen</button></div>
-                <div class="tz-vorschau">${tzSvg(z, 90)}</div>
-                <div class="formular">
-                <label class="feld halb"><span>Grundzeichen</span><select data-k="g">${opt(TZ_GRUND, z.g)}</select></label>
-                ${z.g === 'symbol' ? `<label class="feld halb"><span>Darstellung</span><select data-k="s">${opt(TZ_SYMBOL, z.s)}</select></label>` : ''}
-                ${['einheit', 'befehl', 'stelle', 'fahrzeug'].includes(z.g) ? `<label class="feld halb"><span>Organisation (Farbe)</span><select data-k="o">${opt(Object.fromEntries(Object.entries(TZ_ORG).map(([k, v]) => [k, v.name])), z.o)}</select></label>
-                    <label class="feld halb"><span>Fähigkeit</span><select data-k="f">${opt(TZ_FAEHIG, z.f)}</select></label>
-                    <label class="feld halb"><span>Größe</span><select data-k="gr">${opt(TZ_GROESSE, z.gr)}</select></label>` : ''}
-                ${z.g === 'person' ? `<label class="feld halb"><span>Zustand</span><select data-k="zu">${opt(TZ_ZUSTAND, z.zu)}</select></label>
-                    <label class="feld halb"><span>Anzahl (z. B. ?3)</span><input data-k="n" maxlength="6" value="${esc(z.n)}" autocomplete="off"></label>` : ''}
-                ${z.g !== 'symbol' && z.g !== 'person' ? `<label class="feld halb"><span>Text im Zeichen (kurz)</span><input data-k="t" maxlength="6" value="${esc(z.t)}" autocomplete="off"></label>` : ''}
-                <label class="feld"><span>Beschriftung darunter</span><input data-k="b" maxlength="30" value="${esc(z.b)}" autocomplete="off"></label>
-                </div>
-                <div class="reihe mt"><button class="knopf" data-d="ok">Auswählen</button></div></div>`;
-        };
-        zeichne();
-        document.body.appendChild(d);
-        // nur Auswahllisten bauen das Formular neu (Textfelder ändern nur die Vorschau, sonst geht der nächste Tipp verloren)
-        d.addEventListener('change', (ev) => { const k = ev.target.dataset.k; if (!k || ev.target.tagName !== 'SELECT') return; z = tzSauber({ ...z, [k]: ev.target.value }); zeichne(); });
-        d.addEventListener('input', (ev) => { const k = ev.target.dataset.k; if (!k || ev.target.tagName !== 'INPUT') return; z = tzSauber({ ...z, [k]: ev.target.value }); const v = $('.tz-vorschau', d); if (v) v.innerHTML = tzSvg(z, 90); });
-        d.addEventListener('click', (ev) => {
-            const b = ev.target.closest('button');
-            if (b && b.dataset.d === 'ab') { d.remove(); fertig(null); }
-            if (b && b.dataset.d === 'ok') { d.remove(); fertig(z); }
-        });
-    });
+    const tz = { gruppe: 0, aktiv: null };
+    const zeichenWahl = () => { $('#zeichenwahl').innerHTML = tzPaletteHtml(tz); };
     $('#zeichenwahl').addEventListener('click', async (ev) => {
-        const r = ev.target.closest('[data-tzg]');
-        if (r) { ev.stopPropagation(); tzGruppe = Number(r.dataset.tzg); zeichenWahl(); return; }
-        const b = ev.target.closest('[data-tz]');
-        if (!b) return;
         ev.stopPropagation();
-        if (b.dataset.tz === 'eigen') {
-            const z = await zeichenBauen();
-            if (z) { tzAktiv = { vorlage: 'eigen', z }; toast('Jetzt auf die Karte tippen'); }
-        } else {
-            const [gi, i] = b.dataset.tz.split('-').map(Number);
-            const v = TZ_VORLAGEN[gi].liste[i];
-            tzAktiv = { vorlage: b.dataset.tz, z: tzSauber(v.z), frage: v.frage, vor: v.vor || '' };
-            toast(`${v.name}: jetzt auf die Karte tippen`);
-        }
-        zeichenWahl();
+        if (await tzPaletteKlick(ev, tz, 'die Karte')) zeichenWahl();
     });
     // Formen: Punkte für Gerade, Pfeil, Kreis und Rechteck (aus Bildschirmpunkten a, b)
     const formPunkte = (a, b) => {
-        const ll = (x, y) => { const p = karte.containerPointToLatLng(L.point(x, y)); return [+p.lat.toFixed(7), +p.lng.toFixed(7)]; };
-        if (form === 'gerade') return [ll(a.x, a.y), ll(b.x, b.y)];
-        if (form === 'pfeil') {
-            const w = Math.atan2(b.y - a.y, b.x - a.x), l = Math.min(28, Math.max(12, a.distanceTo(b) * 0.25));
-            return [ll(a.x, a.y), ll(b.x, b.y), ll(b.x - l * Math.cos(w - 0.45), b.y - l * Math.sin(w - 0.45)), ll(b.x, b.y), ll(b.x - l * Math.cos(w + 0.45), b.y - l * Math.sin(w + 0.45))];
-        }
-        if (form === 'rechteck') return [ll(a.x, a.y), ll(b.x, a.y), ll(b.x, b.y), ll(a.x, b.y), ll(a.x, a.y)];
-        if (form === 'kreis') {
-            const r = a.distanceTo(b), aus = [];
-            for (let i = 0; i <= 48; i++) { const w = (i / 48) * 2 * Math.PI; aus.push(ll(a.x + r * Math.cos(w), a.y + r * Math.sin(w))); }
-            return aus;
-        }
-        return null;
+        const pts = formPunkteXY(form, a.x, a.y, b.x, b.y);
+        return pts && pts.map(([x, y]) => { const p = karte.containerPointToLatLng(L.point(x, y)); return [+p.lat.toFixed(7), +p.lng.toFixed(7)]; });
     };
 
     const massLabel = (x, laufend) => {
@@ -913,8 +984,7 @@ function karteTab(e, el) {
     // ----- Messen -----
     const messLeiste = () => {
         const z = $('#mess-leiste');
-        z.hidden = modus !== 'messen';
-        if (z.hidden) return;
+        if (modus !== 'messen') return;
         const l = mess ? geoLaenge(mess.p) : 0;
         z.innerHTML = `<b>${mess && mess.p.length > 1 ? `${meterText(l)} · ca. ${Math.ceil(l / 20)} B-Schläuche (20 m)` : 'Ersten und weitere Punkte antippen'}</b>
             <button class="chip" data-mess="zurueck">Punkt zurück</button>
@@ -950,6 +1020,7 @@ function karteTab(e, el) {
                 ${eb.mitte && hatOrt ? '<button class="chip klein" data-eb="mitte-weg">Zurück auf Einsatzstelle</button>' : ''}
                 ${!m && (eb.absperr.an || k.an) ? '<b style="color:#b71c1c">Mittelpunkt auf der Karte setzen</b>' : ''}</div>`;
         $('#ebenen-knopf').classList.toggle('an', !p.hidden || eb.absperr.an || eb.keule.an);
+        $('[data-aktion="mehr"]').classList.toggle('punkt', eb.absperr.an || eb.keule.an);
     }
     $('#ebenen-panel').addEventListener('click', async (ev) => {
         const b = ev.target.closest('button');
@@ -982,12 +1053,14 @@ function karteTab(e, el) {
     zeichneEbenen();
     zeichneAlles();
     ebenenPanel();
+    $('#modus-hilfe').textContent = hilfe.ansehen;
     DB.einst('kartenZeichen').then((an) => {
         zeichenAn = !!an;
         const k = $('[data-modus="zeichen"]');
         if (k) k.hidden = !zeichenAn;
-        $('#formwahl').hidden = !(zeichenAn && modus === 'stift');
+        zeigeOptionen();
     });
+    const zeigeOptionen = () => wlOptionen($('#werkzeuge'), modus, { formwahl: zeichenAn });
 
     let panelWarOffen = false;
     const setzeModus = (m) => {
@@ -998,11 +1071,10 @@ function karteTab(e, el) {
         modus = m;
         if (m === 'messen' && !mess) mess = { p: [] };
         $$('[data-modus]').forEach((b) => b.classList.toggle('an', b.dataset.modus === m));
-        $('#textwahl').hidden = m !== 'text';
-        $('#formwahl').hidden = !(zeichenAn && m === 'stift');
-        $('#zeichenwahl').hidden = m !== 'zeichen';
+        zeigeOptionen();
         if (m === 'zeichen') zeichenWahl();
         $('#modus-hilfe').textContent = hilfe[m];
+        $('#wl-mehr').hidden = true;
         if (m === 'ansehen') { karte.dragging.enable(); karte.touchZoom.enable(); } else { karte.dragging.disable(); karte.touchZoom.disable(); }
         messLeiste();
         ebenenPanel();
@@ -1020,6 +1092,9 @@ function karteTab(e, el) {
     $('#werkzeuge').addEventListener('click', (ev) => {
         const b = ev.target.closest('button');
         if (!b || b.closest('#ebenen-panel')) return;
+        if (b.dataset.aktion === 'mehr') { $('#wl-mehr').hidden = !$('#wl-mehr').hidden; b.classList.toggle('an', !$('#wl-mehr').hidden); return; }
+        if (b.closest('#wl-mehr')) { $('#wl-mehr').hidden = true; $('[data-aktion="mehr"]').classList.remove('an'); }
+        if (b.dataset.aktion === 'hilfe') { const h = $('#modus-hilfe'); h.hidden = !h.hidden; b.classList.toggle('an', !h.hidden); }
         if (b.dataset.modus) setzeModus(b.dataset.modus);
         if (b.dataset.farbe) { farbe = b.dataset.farbe; $$('.farbe').forEach((x) => x.classList.toggle('an', x === b)); }
         if (b.dataset.breite) { breite = Number(b.dataset.breite); $$('[data-breite]').forEach((x) => x.classList.toggle('an', x === b)); }
@@ -1065,6 +1140,7 @@ function karteTab(e, el) {
     const punkt = (ev) => karte.containerPointToLatLng(cpunkt(ev));
     const rund = (p) => [+p.lat.toFixed(7), +p.lng.toFixed(7)];
     box.addEventListener('pointerdown', (ev) => {
+        if (!$('#wl-mehr').hidden) { $('#wl-mehr').hidden = true; $('[data-aktion="mehr"]').classList.remove('an'); }
         if (ev.target.closest('.leaflet-control')) return;
         const label = ev.target.closest('[data-el]') || (ev.target.closest('.kt') && ev.target.closest('.kt').querySelector('[data-el]'));
         if (modus === 'radierer') {
@@ -1097,12 +1173,11 @@ function karteTab(e, el) {
         if (modus === 'zeichen') {
             ev.stopPropagation(); ev.preventDefault();
             if (label) { const x = elemente.find((y) => y.id === label.dataset.el); if (x && x.typ === 'zeichen') { zeichenAendern(x.id); return; } }
-            if (!tzAktiv) { toast('Zuerst ein Zeichen auswählen'); return; }
-            const z = { ...tzAktiv.z };
-            if (tzAktiv.frage === 'b') { const t = prompt('Beschriftung (z. B. HLF 1), leer = ohne:', tzAktiv.vor); if (t === null) return; z.b = t.trim(); }
-            if (tzAktiv.frage === 'n') { const t = prompt('Anzahl (z. B. 2 oder ?3), leer = ohne:', tzAktiv.vor); if (t === null) return; z.n = t.trim(); }
-            if (tzAktiv.frage === 't') { const t = prompt('Kurztext im Zeichen (z. B. GS, Gas), leer = ohne:', tzAktiv.vor); if (t === null) return; z.t = t.trim(); }
-            elemente.push({ id: neueId(), typ: 'zeichen', z: tzSauber(z), p: rund(punkt(ev)) });
+            if (!tz.aktiv) { toast('Zuerst ein Zeichen auswählen'); return; }
+            const pos = rund(punkt(ev));
+            const z = tzSetzenFragen(tz.aktiv);
+            if (!z) return;
+            elemente.push({ id: neueId(), typ: 'zeichen', z, p: pos });
             zeichneAlles(); sichere();
             return;
         }
@@ -2710,18 +2785,52 @@ async function erstelleProtPdf(e) {
 const ZB_FARBEN = ['#111111', '#d32f2f', '#1565c0', '#2e7d32'];
 const ZB_STANDARD = 842 / 596; // A4 quer
 
+/** Taktisches Zeichen als Bild (für Canvas und PDF), ohne Schrägstellung */
+const tzBildCache = new Map();
+function tzBild(z) {
+    const svg = tzSvg({ ...tzSauber(z), anf: false, b: '' }, 128);
+    if (!tzBildCache.has(svg)) {
+        if (tzBildCache.size > 200) tzBildCache.clear();
+        tzBildCache.set(svg, new Promise((res) => {
+            const img = new Image();
+            img.onload = () => res(img); img.onerror = () => res(null);
+            img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+        }));
+    }
+    return tzBildCache.get(svg);
+}
+const ZB_TZ = 0.06; // Breite eines Zeichens auf dem Arbeitsblatt (Anteil der Seitenbreite)
+/** Zeichen auf das Canvas (nur mit vorgeladenem Bild, für das PDF; auf dem Bildschirm liegen die Zeichen als Elemente über dem Blatt) */
+function zbZeichen(g, s, b, h, bild) {
+    const z = tzSauber(s.z), w = ZB_TZ * b, hh = w * 60 / 64, px = s.x * b, py = s.y * h;
+    g.save(); g.translate(px, py); if (z.anf) g.rotate((-25 * Math.PI) / 180);
+    g.drawImage(bild, -w / 2, -hh / 2, w, hh); g.restore();
+    if (z.b) {
+        const fs = Math.max(8, b * 0.013);
+        g.save();
+        g.font = `bold ${fs}px ${ZB_TEXT_SCHRIFT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+        const tw = g.measureText(z.b).width + fs * 0.6;
+        g.fillStyle = 'rgba(255,255,255,.92)'; g.fillRect(px - tw / 2, py + hh / 2, tw, fs * 1.4);
+        g.fillStyle = '#111111'; g.fillText(z.b, px, py + hh / 2 + fs * 0.7);
+        g.restore();
+    }
+}
+
 /** Zeichnet die Striche einer Seite auf ein Canvas (Koordinaten 0..1, Strichstärke bezogen auf 1000 px Breite) */
-function zbStriche(g, striche, b, h) {
+function zbStriche(g, striche, b, h, bilder) {
     g.lineCap = 'round'; g.lineJoin = 'round';
     for (const s of striche || []) {
         if (s.typ === 'text') { zbText(g, s, b, h); continue; }
+        if (s.typ === 'zeichen') { const bild = bilder && bilder.get(s.id); if (bild) zbZeichen(g, s, b, h, bild); continue; }
         if (!s.p || !s.p.length) continue;
         g.strokeStyle = s.f; g.lineWidth = Math.max(0.6, s.w * b / 1000);
+        g.setLineDash(s.d ? [g.lineWidth * 2.5, g.lineWidth * 2] : []);
         g.beginPath();
         s.p.forEach((q, i) => { if (i) g.lineTo(q[0] * b, q[1] * h); else g.moveTo(q[0] * b, q[1] * h); });
         if (s.p.length === 1) g.lineTo(s.p[0][0] * b + 0.1, s.p[0][1] * h);
         g.stroke();
     }
+    g.setLineDash([]);
 }
 
 const ZB_TEXT_SCHRIFT = '-apple-system, "Helvetica Neue", Arial, sans-serif';
@@ -2802,9 +2911,31 @@ async function zbSeiten() {
     return seiten;
 }
 
+/** Zeichnungen des Arbeitsblatts von einem anderen iPad (Live-Abgleich, AirDrop) auf eine saubere Form bringen */
+function zbSauber(roh) {
+    const zb = {};
+    const farbe = (f, std) => (/^#[0-9a-f]{3,8}$/i.test(f) ? f : std);
+    const zahl01 = (n) => Math.min(1, Math.max(0, Number(n) || 0));
+    for (const [s, liste] of Object.entries(roh && typeof roh === 'object' ? roh : {})) {
+        if (!/^(\d{1,2}|notiz)$/.test(s) || !Array.isArray(liste)) continue;
+        zb[s] = liste.filter((st) => st && typeof st === 'object' && st.id && (Array.isArray(st.p) || st.typ === 'text' || st.typ === 'zeichen')).map((st) => {
+            const id = String(st.id).slice(0, 100);
+            if (st.typ === 'text') return { id, typ: 'text', t: String(st.t || '').slice(0, 2000), x: zahl01(st.x), y: zahl01(st.y), f: farbe(st.f, '#111111'), g: Math.min(0.1, Math.max(0.005, Number(st.g) || 0.022)) };
+            if (st.typ === 'zeichen') return { id, typ: 'zeichen', z: tzSauber(st.z), x: zahl01(st.x), y: zahl01(st.y) };
+            const y = {
+                id, f: farbe(st.f, '#1565c0'), w: Math.min(20, Math.max(0.2, Number(st.w) || 1.6)),
+                p: st.p.filter((q) => Array.isArray(q) && q.length === 2 && q.every((n) => Number.isFinite(Number(n)))).map((q) => [Number(q[0]), Number(q[1])]),
+            };
+            if (st.d === true) y.d = true;
+            return y;
+        });
+    }
+    return zb;
+}
+
 /** Ältere Zeichnungen auf Seite 2 an die gedrehte Seite anpassen (einmal je Einsatz) */
 function zbDrehePunkte(liste) {
-    return (liste || []).map((s) => (s.typ === 'text' ? { ...s, x: s.y, y: 1 - s.x } : { ...s, p: (s.p || []).map((q) => [q[1], +(1 - q[0]).toFixed(4)]) }));
+    return (liste || []).map((s) => (s.typ === 'text' || s.typ === 'zeichen' ? { ...s, x: s.y, y: 1 - s.x } : { ...s, p: (s.p || []).map((q) => [q[1], +(1 - q[0]).toFixed(4)]) }));
 }
 async function migriereZeichnungen() {
     for (const e of await DB.alle()) {
@@ -2827,7 +2958,9 @@ async function zbSeitenBild(vorlage, striche, breite = 2200, ratioOhne = ZB_STAN
     if (vorlage) {
         await new Promise((res) => { const img = new Image(); img.onload = () => { g.drawImage(img, 0, 0, c.width, c.height); res(); }; img.onerror = res; img.src = vorlage.src; });
     }
-    zbStriche(g, striche, c.width, c.height);
+    const bilder = new Map();
+    for (const st of striche || []) if (st.typ === 'zeichen') bilder.set(st.id, await tzBild(st.z));
+    zbStriche(g, striche, c.width, c.height, bilder);
     return { bild: c.toDataURL('image/jpeg', 0.85), ratio };
 }
 
@@ -2835,21 +2968,39 @@ async function zeichenblatt(el) {
     const vorlage = (await DB.einst('vorlage')) || [];
     const seiten = await zbSeiten();
     const finger = (await DB.einst('zbFinger')) === true;
+    const zeichenAn = !!(await DB.einst('kartenZeichen')); // Formen und taktische Zeichen (Einrichtung, standardmäßig aus)
+    const hilfe = {
+        stift: 'Mit dem Apple Pencil direkt auf das Blatt schreiben. Der Finger scrollt die Seite (außer „Finger“ ist an). Zum genauen Schreiben mit zwei Fingern hineinzoomen. Gestrichelt bedeutet „geplant“.',
+        text: 'Auf die Stelle tippen und mit der Tastatur schreiben. Einen vorhandenen Text antippen, um ihn zu ändern.',
+        zeichen: 'Zeichen auswählen und auf das Blatt tippen. Gesetzte Zeichen mit dem Finger verschieben, antippen = Beschriftung, auf Anfahrt / im Einsatz, löschen.',
+        radierer: 'Strich, Text oder Zeichen antippen, um es zu löschen.',
+    };
     const sec = document.createElement('section');
     sec.className = 'karte-box zb';
     sec.innerHTML = `<h3>Arbeitsblatt zum Zeichnen</h3>
         ${vorlage.length ? '' : '<div class="info" style="margin-bottom:10px">Noch keine Vorlage auf diesem iPad. Unter <a href="#/einrichtung">Einrichtung</a> → „Vorlage Arbeitsblatt“ mit dem Zugangswort freischalten (oder die Bilder von Hand einlesen). Bis dahin ist die Fläche leer.</div>'}
-        <div class="reihe zb-werkzeuge">
-            ${ZB_FARBEN.map((f, i) => `<button class="farbe${i === 0 ? ' an' : ''}" data-zb-farbe="${f}" style="background:${f}" aria-label="Farbe"></button>`).join('')}
-            <button class="chip an" data-zb-breite="1.6">fein</button><button class="chip" data-zb-breite="4">dick</button>
-            <button class="chip" data-zb-text>Text</button>
-            <button class="chip" data-zb-radierer>Radierer</button>
-            <button class="chip" data-zb-zurueck>Rückgängig</button>
-            <button class="chip${finger ? ' an' : ''}" data-zb-finger>Mit Finger zeichnen</button>
+        <div class="zb-werkzeuge wl">
+            <div class="wl-werkzeuge" role="toolbar" aria-label="Werkzeuge">
+                ${wlKnopf('data-zb-stift', 'stift', 'Zeichnen')}
+                ${zeichenAn ? wlKnopf('data-zb-zeichen', 'zeichen', 'Zeichen') : ''}
+                ${wlKnopf('data-zb-text', 'text', 'Text')}
+                ${wlKnopf('data-zb-radierer', 'radierer', 'Radierer')}
+            </div>
+            <div class="wl-optionen" hidden>
+                <div class="wl-gruppe" id="zb-formen" data-fuer="stift">${wlFormenHtml('data-zb-form', 'frei', false)}</div>
+                <div class="wl-gruppe" data-fuer="stift text">${ZB_FARBEN.map((f, i) => `<button type="button" class="farbe${i === 0 ? ' an' : ''}" data-zb-farbe="${f}" style="background:${f}" aria-label="Farbe"></button>`).join('')}</div>
+                <div class="wl-gruppe" data-fuer="stift text"><button type="button" class="chip an" data-zb-breite="1.6">fein</button><button type="button" class="chip" data-zb-breite="4">dick</button></div>
+                <div class="tz-wahl wl-gruppe" id="zb-zeichenwahl" data-fuer="zeichen"></div>
+            </div>
+            <div class="wl-werkzeuge wl-rechts">
+                ${wlKnopf('data-zb-finger', 'finger', 'Finger', `aria-pressed="${finger}"`)}
+                ${wlKnopf('data-zb-zurueck', 'zurueck', 'Zurück')}
+                ${wlKnopf('data-zb-hilfe', 'hilfe', 'Hilfe')}
+            </div>
+            <div class="klein-text wl-hilfe" id="zb-hilfe" hidden></div>
         </div>
-        <p class="klein-text">Mit dem Apple Pencil direkt auf das Blatt schreiben. Der Finger scrollt die Seite (außer „Mit Finger zeichnen“ ist an). Zum genauen Schreiben mit zwei Fingern hineinzoomen. „Text“ einschalten und auf die Stelle tippen, um mit der Tastatur zu schreiben; einen Text antippen, um ihn zu ändern.</p>
         ${seiten.map((sd) => `<div class="zb-seite"><div class="zb-flaeche${sd.nr === ZB_NOTIZ ? ' notiz' : ''}" data-seite="${sd.nr}" style="aspect-ratio:${sd.ratio}">
-            ${sd.bild ? `<img src="${sd.bild.src}" alt="Arbeitsblatt ${esc(sd.titel)}" draggable="false">` : ''}<canvas></canvas></div>
+            ${sd.bild ? `<img src="${sd.bild.src}" alt="Arbeitsblatt ${esc(sd.titel)}" draggable="false">` : ''}<canvas></canvas><div class="zb-tz-ebene"></div></div>
             <div class="reihe klein-text" style="justify-content:space-between"><span>${esc(sd.titel)}</span><button class="mini" data-zb-leeren="${sd.nr}">Seite leeren</button></div></div>`).join('')}`;
     el.appendChild(sec);
     // Werkzeugleiste klebt beim Scrollen direkt unter dem Kopf (Farbe usw. auf jeder Seite erreichbar)
@@ -2858,7 +3009,8 @@ async function zeichenblatt(el) {
     leisteOben();
     window.addEventListener('resize', leisteOben);
 
-    let farbe = ZB_FARBEN[0], breite = 1.6, radierer = false, textModus = false, fingerAn = finger;
+    let farbe = ZB_FARBEN[0], breite = 1.6, fingerAn = finger, modus = 'stift', form = 'frei', gestrichelt = false;
+    const tz = { gruppe: 0, aktiv: null };
     const verlaufStack = [];
     const striche = () => (aktuell.zeichnung || {});
     // nur die eigenen Änderungen schreiben: Striche von anderen iPads (Live-Abgleich) bleiben erhalten
@@ -2877,35 +3029,65 @@ async function zeichenblatt(el) {
     };
 
     const flaechen = $$('.zb-flaeche', sec);
+    // Zeichen liegen als Elemente über dem Blatt (scharf, zum Antippen und Verschieben)
+    const zeichneTz = (fl) => {
+        const r = fl.getBoundingClientRect();
+        const ebene = $('.zb-tz-ebene', fl);
+        ebene.innerHTML = (striche()[fl.dataset.seite] || []).filter((s) => s.typ === 'zeichen').map((s) => {
+            const z = tzSauber(s.z);
+            return `<div class="zb-tz" data-tz-id="${esc(s.id)}" style="left:${s.x * 100}%;top:${s.y * 100}%;width:${ZB_TZ * 100}%;font-size:${Math.max(8, r.width * 0.013).toFixed(1)}px">${tzSvg(z, 64)}${z.b ? `<span>${esc(z.b)}</span>` : ''}</div>`;
+        }).join('');
+    };
     const zeichne = (fl) => {
         const c = $('canvas', fl), r = fl.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
         if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
         const g = c.getContext('2d');
         g.clearRect(0, 0, c.width, c.height);
         zbStriche(g, striche()[fl.dataset.seite], c.width, c.height);
+        zeichneTz(fl);
     };
-    const setzeTouch = () => flaechen.forEach((fl) => { fl.style.touchAction = fingerAn ? 'none' : 'pan-x pan-y pinch-zoom'; });
-    setzeTouch();
+    const setzeTouch = () => flaechen.forEach((fl) => { fl.style.touchAction = fingerAn || modus === 'zeichen' ? 'none' : 'pan-x pan-y pinch-zoom'; });
+    const setzeModus = (m) => {
+        modus = m;
+        $$('[data-zb-stift], [data-zb-zeichen], [data-zb-text], [data-zb-radierer]', sec).forEach((b) => b.classList.toggle('an',
+            (m === 'stift' && b.hasAttribute('data-zb-stift')) || (m === 'zeichen' && b.hasAttribute('data-zb-zeichen')) || (m === 'text' && b.hasAttribute('data-zb-text')) || (m === 'radierer' && b.hasAttribute('data-zb-radierer'))));
+        wlOptionen(leiste, m, { 'zb-formen': zeichenAn });
+        if (m === 'zeichen') $('#zb-zeichenwahl', sec).innerHTML = tzPaletteHtml(tz);
+        flaechen.forEach((fl) => fl.classList.toggle('text-modus', m === 'text'));
+        sec.classList.toggle('zb-tzmodus', m === 'zeichen' || m === 'radierer');
+        $('#zb-hilfe', sec).textContent = hilfe[m];
+        setzeTouch();
+    };
+    setzeModus('stift');
+    $('[data-zb-finger]', sec).classList.toggle('an', fingerAn);
     requestAnimationFrame(() => flaechen.forEach(zeichne));
     $$('img', sec).forEach((img) => img.addEventListener('load', () => flaechen.forEach(zeichne)));
     const beiGroesse = () => { if (sec.isConnected) flaechen.forEach(zeichne); else window.removeEventListener('resize', beiGroesse); };
     window.addEventListener('resize', beiGroesse);
 
     sec.addEventListener('click', async (ev) => {
+        if (ev.target.closest('#zb-zeichenwahl')) {
+            if (await tzPaletteKlick(ev, tz, 'das Blatt')) $('#zb-zeichenwahl', sec).innerHTML = tzPaletteHtml(tz);
+            return;
+        }
         const b = ev.target.closest('button');
         if (!b) return;
-        if (b.dataset.zbFarbe) { farbe = b.dataset.zbFarbe; radierer = false; $$('[data-zb-farbe]', sec).forEach((x) => x.classList.toggle('an', x === b)); $('[data-zb-radierer]', sec).classList.remove('an'); }
-        if (b.hasAttribute('data-zb-text')) { textModus = !textModus; b.classList.toggle('an', textModus); if (textModus) { radierer = false; $('[data-zb-radierer]', sec).classList.remove('an'); } flaechen.forEach((fl) => fl.classList.toggle('text-modus', textModus)); }
+        // Werkzeug nochmals antippen = zurück zum Stift
+        const werkzeug = b.hasAttribute('data-zb-stift') ? 'stift' : b.hasAttribute('data-zb-zeichen') ? 'zeichen' : b.hasAttribute('data-zb-text') ? 'text' : b.hasAttribute('data-zb-radierer') ? 'radierer' : null;
+        if (werkzeug) setzeModus(modus === werkzeug ? 'stift' : werkzeug);
+        if (b.dataset.zbFarbe) { farbe = b.dataset.zbFarbe; $$('[data-zb-farbe]', sec).forEach((x) => x.classList.toggle('an', x === b)); }
         if (b.dataset.zbBreite) { breite = Number(b.dataset.zbBreite); $$('[data-zb-breite]', sec).forEach((x) => x.classList.toggle('an', x === b)); }
-        if (b.hasAttribute('data-zb-radierer')) { radierer = !radierer; b.classList.toggle('an', radierer); if (radierer) { textModus = false; $('[data-zb-text]', sec).classList.remove('an'); flaechen.forEach((fl) => fl.classList.remove('text-modus')); } }
-        if (b.hasAttribute('data-zb-finger')) { fingerAn = !fingerAn; b.classList.toggle('an', fingerAn); setzeTouch(); DB.setzeEinst('zbFinger', fingerAn); }
+        if (b.dataset.zbForm) { form = b.dataset.zbForm; $$('[data-zb-form]', sec).forEach((x) => x.classList.toggle('an', x === b)); }
+        if (b.dataset.zbStrich) { gestrichelt = !gestrichelt; b.classList.toggle('an', gestrichelt); }
+        if (b.hasAttribute('data-zb-hilfe')) { const h = $('#zb-hilfe', sec); h.hidden = !h.hidden; b.classList.toggle('an', !h.hidden); }
+        if (b.hasAttribute('data-zb-finger')) { fingerAn = !fingerAn; b.classList.toggle('an', fingerAn); b.setAttribute('aria-pressed', String(fingerAn)); setzeTouch(); DB.setzeEinst('zbFinger', fingerAn); }
         if (b.hasAttribute('data-zb-zurueck')) {
             const letzter = verlaufStack.pop();
             if (!letzter) { toast('Nichts zum Rückgängigmachen'); return; }
             await sichere(letzter.seite, (striche()[letzter.seite] || []).filter((s) => s.id !== letzter.id));
             flaechen.forEach(zeichne);
         }
-        if (b.dataset.zbLeeren && confirm(`Alle Zeichnungen und Texte auf ${b.dataset.zbLeeren === ZB_NOTIZ ? 'dem Notizblatt' : `Seite ${b.dataset.zbLeeren}`} löschen?`)) {
+        if (b.dataset.zbLeeren && confirm(`Alle Zeichnungen, Texte und Zeichen auf ${b.dataset.zbLeeren === ZB_NOTIZ ? 'dem Notizblatt' : `Seite ${b.dataset.zbLeeren}`} löschen?`)) {
             await sichere(b.dataset.zbLeeren, []);
             flaechen.forEach(zeichne);
         }
@@ -2925,16 +3107,58 @@ async function zeichenblatt(el) {
                 return px >= k.x0 && px <= k.x1 && py >= k.y0 && py <= k.y1;
             });
         };
-        // Text: Antippen (Finger, Stift oder Maus) setzt einen neuen Text oder ändert einen vorhandenen
-        let tipp = null;
-        fl.addEventListener('pointerdown', (ev) => { if (textModus) tipp = { x: ev.clientX, y: ev.clientY, t: Date.now() }; }, true);
+        // Text und Zeichen: Antippen (Finger, Stift oder Maus) setzt ein neues oder ändert ein vorhandenes
+        let tipp = null, zug = null;
+        fl.addEventListener('pointerdown', (ev) => {
+            if (modus === 'text') tipp = { x: ev.clientX, y: ev.clientY, t: Date.now() };
+            if (modus !== 'zeichen') return;
+            ev.preventDefault();
+            const tzEl = ev.target.closest('.zb-tz');
+            if (tzEl) {
+                zug = { id: tzEl.dataset.tzId, el: tzEl, x: ev.clientX, y: ev.clientY, zeiger: ev.pointerId, weit: false };
+                fl.setPointerCapture && fl.setPointerCapture(ev.pointerId);
+            } else tipp = { x: ev.clientX, y: ev.clientY, t: Date.now() };
+        }, true);
+        fl.addEventListener('pointermove', (ev) => {
+            if (!zug || ev.pointerId !== zug.zeiger) return;
+            ev.preventDefault();
+            if (Math.hypot(ev.clientX - zug.x, ev.clientY - zug.y) > 8) zug.weit = true;
+            if (zug.weit) { const [x, y] = pos(ev); zug.el.style.left = `${x * 100}%`; zug.el.style.top = `${y * 100}%`; }
+        });
         fl.addEventListener('pointerup', async (ev) => {
-            if (!textModus || !tipp) return;
+            if (zug && ev.pointerId === zug.zeiger) {
+                const z0 = zug; zug = null;
+                const liste = striche()[seite] || [];
+                const s = liste.find((x) => x.id === z0.id);
+                if (!s) { zeichne(fl); return; }
+                if (z0.weit) {
+                    // verschoben: als neues Element speichern (das alte fällt weg), damit andere iPads die Änderung übernehmen
+                    const [x, y] = pos(ev);
+                    const neu = { ...s, id: neueId(), x: +x.toFixed(4), y: +y.toFixed(4) };
+                    await sichere(seite, liste.map((q) => (q.id === s.id ? neu : q)));
+                } else {
+                    const r = await tzAendernDialog(s.z);
+                    if (r) await sichere(seite, r.aktion === 'weg' ? liste.filter((q) => q.id !== s.id) : liste.map((q) => (q.id === s.id ? { ...s, id: neueId(), z: r.z } : q)));
+                }
+                zeichne(fl);
+                return;
+            }
+            if (!tipp || (modus !== 'text' && modus !== 'zeichen')) { tipp = null; return; }
             const war = tipp; tipp = null;
             if (Math.hypot(ev.clientX - war.x, ev.clientY - war.y) > 12 || Date.now() - war.t > 1500) return;
             ev.preventDefault();
-            const vorhanden = textBei(ev);
             const [x, y] = pos(ev);
+            if (modus === 'zeichen') {
+                if (!tz.aktiv) { toast('Zuerst ein Zeichen auswählen'); return; }
+                const z = tzSetzenFragen(tz.aktiv);
+                if (!z) return;
+                const s = { id: neueId(), typ: 'zeichen', z, x: +x.toFixed(4), y: +y.toFixed(4) };
+                verlaufStack.push({ seite, id: s.id });
+                await sichere(seite, [...(striche()[seite] || []), s]);
+                zeichne(fl);
+                return;
+            }
+            const vorhanden = textBei(ev);
             const t = await zbTextDialog(vorhanden ? vorhanden.t : '');
             if (t === null || (!vorhanden && !t.trim())) return;
             const liste = striche()[seite] || [];
@@ -2949,17 +3173,33 @@ async function zeichenblatt(el) {
             zeichne(fl);
         });
         fl.addEventListener('pointerdown', (ev) => {
-            if (textModus || !darf(ev) || zeiger !== null) return;
+            if (modus === 'text' || modus === 'zeichen' || zeiger !== null) return;
+            const tzEl = ev.target.closest('.zb-tz');
+            if (modus === 'radierer' && tzEl) {
+                ev.preventDefault();
+                const liste = striche()[seite] || [];
+                sichere(seite, liste.filter((s) => s.id !== tzEl.dataset.tzId)).then(() => zeichne(fl));
+                return;
+            }
+            if (!darf(ev)) return;
             ev.preventDefault();
-            if (radierer) {
+            if (modus === 'radierer') {
                 const [x, y] = pos(ev), r = fl.getBoundingClientRect();
                 const liste = striche()[seite] || [];
                 let best = 14, weg = null;
                 const t = textBei(ev);
                 if (t) weg = t.id;
-                else for (const s of liste) for (const q of (s.p || [])) {
-                    const d = Math.hypot((q[0] - x) * r.width, (q[1] - y) * r.height);
-                    if (d < best) { best = d; weg = s.id; }
+                else for (const s of liste) {
+                    const pts = s.p || [];
+                    for (let i = 0; i < pts.length; i++) {
+                        // Abstand zur Strecke (bei Formen liegen die Punkte weit auseinander)
+                        const a1 = pts[i], a2 = pts[Math.min(i + 1, pts.length - 1)];
+                        const ax = a1[0] * r.width, ay = a1[1] * r.height, dx = a2[0] * r.width - ax, dy = a2[1] * r.height - ay, l2 = dx * dx + dy * dy;
+                        const px = x * r.width, py = y * r.height;
+                        const k = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+                        const d = Math.hypot(px - (ax + k * dx), py - (ay + k * dy));
+                        if (d < best) { best = d; weg = s.id; }
+                    }
                 }
                 if (weg) { sichere(seite, liste.filter((s) => s.id !== weg)).then(() => zeichne(fl)); }
                 return;
@@ -2967,33 +3207,49 @@ async function zeichenblatt(el) {
             zeiger = ev.pointerId;
             fl.setPointerCapture && fl.setPointerCapture(ev.pointerId);
             strich = { id: neueId(), f: farbe, w: breite, p: [pos(ev)] };
+            if (zeichenAn && gestrichelt) strich.d = true;
+            if (zeichenAn && form !== 'frei') strich.form = form;
         });
         fl.addEventListener('pointermove', (ev) => {
             if (ev.pointerId !== zeiger || !strich) return;
             ev.preventDefault();
-            const evs = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [ev];
             const c = $('canvas', fl), g = c.getContext('2d');
+            if (strich.form) {
+                // Form: Vorschau aus Startpunkt und aktuellem Punkt neu zeichnen
+                const r = fl.getBoundingClientRect(), [x, y] = pos(ev), a0 = strich.p[0];
+                const pts = formPunkteXY(strich.form, a0[0] * r.width, a0[1] * r.height, x * r.width, y * r.height);
+                strich.formP = pts.map(([px, py]) => [Math.min(1, Math.max(0, px / r.width)), Math.min(1, Math.max(0, py / r.height))]);
+                g.clearRect(0, 0, c.width, c.height);
+                zbStriche(g, [...(striche()[seite] || []), { ...strich, p: strich.formP }], c.width, c.height);
+                return;
+            }
+            const evs = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [ev];
             g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = strich.f; g.lineWidth = Math.max(0.6, strich.w * c.width / 1000);
+            g.setLineDash(strich.d ? [g.lineWidth * 2.5, g.lineWidth * 2] : []);
             for (const e2 of (evs.length ? evs : [ev])) {
                 const p = pos(e2), l = strich.p[strich.p.length - 1];
                 if (Math.abs(p[0] - l[0]) * c.width < 1 && Math.abs(p[1] - l[1]) * c.height < 1) continue;
                 g.beginPath(); g.moveTo(l[0] * c.width, l[1] * c.height); g.lineTo(p[0] * c.width, p[1] * c.height); g.stroke();
                 strich.p.push(p);
             }
+            g.setLineDash([]);
         });
         const ende = (ev) => {
             if (ev.pointerId !== zeiger) return;
             zeiger = null;
             if (!strich) return;
-            const s = { ...strich, p: strich.p.map((q) => [+q[0].toFixed(4), +q[1].toFixed(4)]) };
+            const roh = strich.form ? strich.formP : strich.p;
+            const s = { id: strich.id, f: strich.f, w: strich.w, p: (roh || []).map((q) => [+q[0].toFixed(4), +q[1].toFixed(4)]) };
+            if (strich.d) s.d = true;
             strich = null;
+            if (!s.p.length) { zeichne(fl); return; }
             verlaufStack.push({ seite, id: s.id });
             sichere(seite, [...(striche()[seite] || []), s]).then(() => zeichne(fl));
         };
         fl.addEventListener('pointerup', ende);
         fl.addEventListener('pointercancel', ende);
-        // Apple Pencil soll nicht scrollen; im Fingermodus auch der Finger nicht
-        const stopp = (ev) => { if (fingerAn || [...ev.touches].some((t) => t.touchType === 'stylus')) ev.preventDefault(); };
+        // Apple Pencil soll nicht scrollen; im Fingermodus und beim Setzen von Zeichen auch der Finger nicht
+        const stopp = (ev) => { if (fingerAn || modus === 'zeichen' || [...ev.touches].some((t) => t.touchType === 'stylus')) ev.preventDefault(); };
         fl.addEventListener('touchstart', stopp, { passive: false });
         fl.addEventListener('touchmove', stopp, { passive: false });
     }
@@ -3165,6 +3421,7 @@ function bereinigeEinsatz(x) {
     e.verlauf = liste(x.verlauf).map((v) => ({ zeit: zahl(v.zeit), text: str(v.text, 500) }));
     e.vorgang = liste(x.vorgang).map((v) => ({ ...v, id: str(v.id, 100) || neueId(), zeit: str(v.zeit, 40), text: v.text === undefined ? undefined : str(v.text) }));
     e.kraefte = liste(x.kraefte).filter((k) => k.name).map((k) => ({ id: str(k.id, 100) || neueId(), name: str(k.name, 80), ankunft: k.ankunft ? zahl(k.ankunft) : null }));
+    if (x.zeichnung !== undefined) e.zeichnung = zbSauber(x.zeichnung);
     const elemente = liste(x.karte && x.karte.elemente).map((el) => {
         if (el.typ === 'text') { const p = punkt(el.p); return p ? { id: str(el.id, 100) || neueId(), typ: 'text', t: str(el.t, 40), f: /^#[0-9a-f]{3,8}$/i.test(el.f) ? el.f : '#d32f2f', p } : null; }
         if (el.typ === 'linie' || el.typ === 'mass') {
@@ -3583,11 +3840,7 @@ async function kartenBild(e, breite = 1400, hoehe = 900, ebeneId) {
     for (const x of ((e.karte && e.karte.elemente) || [])) {
         if (x.typ !== 'zeichen') continue;
         const z = tzSauber(x.z), [px, py] = P(x.p);
-        const bild = await new Promise((res) => {
-            const img = new Image();
-            img.onload = () => res(img); img.onerror = () => res(null);
-            img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(tzSvg({ ...z, anf: false }, 128))}`;
-        });
+        const bild = await tzBild(z);
         if (bild) {
             g.save(); g.translate(px, py); if (z.anf) g.rotate((-25 * Math.PI) / 180);
             g.drawImage(bild, -40, -38, 80, 75); g.restore();
@@ -3965,8 +4218,8 @@ async function zeigeEinrichtung() {
                     <small>Zeigt geltende Warnungen des Deutschen Wetterdienstes für den Einsatzort (sonst Reken) oben auf der Übersicht. Daten über Bright Sky, ohne Gewähr; nur mit Internet.</small></div>
                 <div class="feld"><span>Schnellmeldungen im Ablauf</span><div class="chips"><button type="button" class="chip${(await DB.einst('schnellAn')) ? ' an' : ''}" id="e-schnell">Knöpfe anzeigen</button></div>
                     <small>Oben im Reiter Ablauf: ein Tipp, und die Meldung steht mit Uhrzeit im Ablauf, im Einsatzbericht und auf allen iPads.</small></div>
-                <div class="feld"><span>Taktische Zeichen und Formen in der Karte</span><div class="chips"><button type="button" class="chip${(await DB.einst('kartenZeichen')) ? ' an' : ''}" id="e-tz">Einschalten</button></div>
-                    <small>Werkzeug „Taktische Zeichen“ nach FwDV 100 (Fahrzeuge, Einheiten, Führung, Stellen, Gefahren, Personen, eigenes Zeichen) und beim Zeichnen Gerade, Pfeil, Kreis, Rechteck sowie gestrichelt für „geplant“.</small></div>
+                <div class="feld"><span>Taktische Zeichen und Formen (Karte und Arbeitsblatt)</span><div class="chips"><button type="button" class="chip${(await DB.einst('kartenZeichen')) ? ' an' : ''}" id="e-tz">Einschalten</button></div>
+                    <small>Werkzeug „Zeichen“ nach FwDV 100 (Fahrzeuge, Einheiten, Führung, Stellen, Gefahren, Personen, eigenes Zeichen) und beim Zeichnen Gerade, Pfeil, Kreis, Rechteck sowie gestrichelt für „geplant“. Gilt für die Karte und das Arbeitsblatt.</small></div>
                 <div class="feld"><span>Karten offline (Reken und Umgebung)</span><div id="e-offline">${offlineHtml(await offlineStand())}</div></div>
                 <div class="feld"><span>Gefahrgut-Kachel</span><div class="chips"><button type="button" class="chip${appStart.ggStichwort ? ' an' : ''}" id="e-gg-sw">Bei Stichwort GSG immer anzeigen</button></div>
                     <small>Eingeschaltet: Enthält das Stichwort „GSG“, erscheint auf der Übersicht die Kachel Gefahrgut mit dem Knopf zur Gefahrgut-App – auch wenn im Alarm keine UN-Nummer steht. Ausgeschaltet: Kachel nur, wenn der Adapter eine UN-Nummer aus der Gefahrgut-Liste erkannt hat.</small></div>
