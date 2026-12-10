@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.30.1';
+const APP_VERSION = '1.30.2';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -2260,13 +2260,14 @@ async function asTab(e, el) {
     // Atemschutzgeräteträger: Gruppen aus dem Adapter (Groß Reken, Klein Reken, Maria Veen …), sonst die Liste dieses iPads
     const agtGruppen = (await DB.einst('agtGruppen')) || [];
     const agt = agtGruppen.length ? [...new Set(agtGruppen.flatMap((g) => g.namen))] : String((await DB.einst('agtListe')) || '').split('\n').map((x) => x.trim()).filter((x) => x);
-    let agtOffen = -1; // angetippte Gruppe (-1 = zu)
-    /** Namen zur Auswahl: bei Gruppen erst die Gruppe antippen, dann erscheinen ihre Namen */
-    const agtChips = (aktiv, chip) => {
+    const agtOffen = new Map(); // je Feld (Trupp + Truppführer/Truppmann, Überwachung) die angetippte Gruppe
+    /** Namen zur Auswahl: bei Gruppen erst die Gruppe antippen, dann erscheinen ihre Namen (je Feld für sich) */
+    const agtChips = (aktiv, chip, feldKey) => {
         if (!agtGruppen.length) return agt.map(chip).join('');
-        const g = agtGruppen[agtOffen];
+        const offen = agtOffen.has(feldKey) ? agtOffen.get(feldKey) : -1;
+        const g = agtGruppen[offen];
         const gewaehlt = aktiv.filter((n) => n && !(g && g.namen.includes(n)) && agt.includes(n));
-        return agtGruppen.map((x, i) => `<button type="button" class="chip agt-gruppe${i === agtOffen ? ' an' : ''}" data-agtg="${i}" aria-expanded="${i === agtOffen}">${esc(x.name)} <small>${x.namen.length}</small></button>`).join('')
+        return agtGruppen.map((x, i) => `<button type="button" class="chip agt-gruppe${i === offen ? ' an' : ''}" data-agtg="${i}" data-agtk="${esc(feldKey)}" aria-expanded="${i === offen}">${esc(x.name)} <small>${x.namen.length}</small></button>`).join('')
             + (g ? `<div class="agt-namen">${g.namen.length ? g.namen.map(chip).join('') : '<span class="klein-text">Keine Namen in dieser Gruppe.</span>'}</div>` : '')
             + gewaehlt.map(chip).join('');
     };
@@ -2300,7 +2301,7 @@ async function asTab(e, el) {
         const belegt = imEinsatz();
         const namen = (feld) => {
             const andere = asWer(t).filter((w) => w !== feld).map((w) => t[w]);
-            return `${agtChips([t[feld]], (n) => `<button type="button" class="chip${t[feld] === n ? ' an' : ''}${andere.includes(n) || (belegt.has(n) && t[feld] !== n) ? ' aus' : ''}" data-setze="${feld}" data-wert="${esc(n)}" data-id="${esc(t.id)}">${esc(n)}</button>`)}
+            return `${agtChips([t[feld]], (n) => `<button type="button" class="chip${t[feld] === n ? ' an' : ''}${andere.includes(n) || (belegt.has(n) && t[feld] !== n) ? ' aus' : ''}" data-setze="${feld}" data-wert="${esc(n)}" data-id="${esc(t.id)}">${esc(n)}</button>`, `${t.id}|${feld}`)}
                 <button type="button" class="chip" data-frei="${feld}" data-id="${esc(t.id)}">${t[feld] && !agt.includes(t[feld]) ? esc(t[feld]) : 'Name …'}</button>`;
         };
         const fz = fahrzeuge();
@@ -2378,7 +2379,7 @@ async function asTab(e, el) {
                 <div class="as-wahl mt">
                     <div><span>Erwartete Einsatzzeit Pressluftatmer (Vorgabe für neue Trupps)</span><div class="chips">${[...AS_ZEITEN, ...(AS_ZEITEN.includes(as.minuten) ? [] : [as.minuten])].map((m) => `<button type="button" class="chip${as.minuten === m ? ' an' : ''}" data-minuten="${m}">${m} min</button>`).join('')}<button type="button" class="chip" data-minuten-frei>andere …</button></div></div>
                     <div><span>Überwachung durch</span><div class="chips">${agtGruppen.length
-        ? agtChips([as.ueberwacher], (n) => `<button type="button" class="chip klein${as.ueberwacher === n ? ' an' : ''}" data-ueberwacher="${esc(n)}">${esc(n)}</button>`) + (as.ueberwacher && !agt.includes(as.ueberwacher) ? `<button type="button" class="chip klein an" data-ueberwacher="${esc(as.ueberwacher)}">${esc(as.ueberwacher)}</button>` : '')
+        ? agtChips([as.ueberwacher], (n) => `<button type="button" class="chip klein${as.ueberwacher === n ? ' an' : ''}" data-ueberwacher="${esc(n)}">${esc(n)}</button>`, 'ueberwacher') + (as.ueberwacher && !agt.includes(as.ueberwacher) ? `<button type="button" class="chip klein an" data-ueberwacher="${esc(as.ueberwacher)}">${esc(as.ueberwacher)}</button>` : '')
         : [...new Set([...agt, as.ueberwacher].filter((x) => x))].map((n) => `<button type="button" class="chip klein${as.ueberwacher === n ? ' an' : ''}" data-ueberwacher="${esc(n)}">${esc(n)}</button>`).join('')}<button type="button" class="chip klein" data-ueberwacher-frei>Name …</button></div></div>
                     <div><span>Gerät für neue Trupps</span><div class="chips">${Object.entries(AS_GERAETE).map(([k, g]) => `<button type="button" class="chip${neuGeraet === k ? ' an' : ''}" data-neugeraet="${k}">${esc(g.name)}</button>`).join('')}</div></div>
                     <div><span>Trupp anlegen</span><div class="chips">${AS_NAMEN.map((n) => `<button type="button" class="chip" data-neu="${esc(n)}">+ ${esc(n)}</button>`).join('')}
@@ -2437,7 +2438,7 @@ async function asTab(e, el) {
         if (!b) return;
         try { asTon = asTon || new (window.AudioContext || window.webkitAudioContext)(); if (asTon.state === 'suspended') asTon.resume(); } catch (err) { /* ohne Ton */ }
         if (b.dataset.minuten) { const m = Number(b.dataset.minuten); await speichere((a) => { a.minuten = m; a.trupps.forEach((y) => { if (!y.start && (y.geraet || 'PA') === 'PA') y.minuten = m; }); }); return; }
-        if (b.dataset.agtg !== undefined) { const i = Number(b.dataset.agtg); agtOffen = agtOffen === i ? -1 : i; zeichne(); return; }
+        if (b.dataset.agtg !== undefined) { const i = Number(b.dataset.agtg), k = b.dataset.agtk || ''; if (agtOffen.get(k) === i) agtOffen.delete(k); else agtOffen.set(k, i); zeichne(); return; }
         if (b.dataset.ueberwacher !== undefined) { as.ueberwacher = as.ueberwacher === b.dataset.ueberwacher ? '' : b.dataset.ueberwacher; await speichere(() => {}); return; }
         if (b.hasAttribute('data-ueberwacher-frei')) { const n = prompt('Atemschutzüberwachung durch:', as.ueberwacher || ''); if (n !== null) { as.ueberwacher = n.trim(); await speichere(() => {}); } return; }
         if (b.dataset.neu) { await speichere((a) => neuerTrupp(a, b.dataset.neu)); return; }

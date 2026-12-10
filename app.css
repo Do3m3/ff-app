@@ -626,4 +626,4 @@ input.verwaltet, textarea.verwaltet, select.verwaltet { opacity: .7; }
 .verwaltet-hinweis { color: var(--text2); font-style: italic; }
 .chip.agt-gruppe { font-weight: 600; }
 .chip.agt-gruppe small { opacity: .7; font-weight: 400; margin-left: 4px; }
-.agt-namen { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; margin: 2px 0 4px; border-left: 3px solid var(--text); background: var(--flaeche2, rgba(127,127,127,.08)); border-radius: 0 8px 8px 0; }
+.agt-namen { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
