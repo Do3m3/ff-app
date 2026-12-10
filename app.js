@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.30.0';
+const APP_VERSION = '1.30.1';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -14,6 +14,19 @@ const SCHNELLMELDUNGEN = [
 const SCHNELL = ['Lagemeldung', 'Nachforderung', 'Menschenrettung', 'Feuer unter Kontrolle', 'Feuer aus', 'Einsatzstelle übergeben'];
 const LISTE_KNOPF = '<span class="schmal">‹ Liste</span><span class="breit">☰ Einsätze</span>';
 const KARTEN_TEXTE = ['EL', 'BR', 'Hydrant', 'Wasserentnahme', 'Gefahr', 'Absperrung', 'Sammelplatz', 'Patientenablage', 'Atemschutz'];
+// Eigene Fahrzeuge: stehen im Werkzeug Text der Karte immer zur Auswahl, auch ohne AAO
+const EIGENE_FAHRZEUGE = ['HLF', 'TLF4000', 'TM32', 'ELW', 'LF20', 'MTF', 'GW-L'];
+/** Fahrzeuge für die Textauswahl: AAO, Kräfte im Einsatz, dann die eigenen (ohne doppelte wie TM/TM32 oder GWL-2/GW-L) */
+function kartenFahrzeuge(e) {
+    const norm = (t) => String(t || '').toUpperCase().replace(/\(.*?\)/g, '').replace(/[^A-Z0-9ÄÖÜ]/g, '');
+    const gleich = (a, b) => { if (!a || !b) return false; if (a === b) return true; const [k, l] = a.length < b.length ? [a, b] : [b, a]; return l.startsWith(k) && /[0-9]/.test(l.charAt(k.length)); };
+    const aus = [];
+    for (const f of [...aaoListe(((e && e.alarm) || {}).aao), ...((e && e.kraefte) || []).map((k) => k && k.name), ...EIGENE_FAHRZEUGE]) {
+        const t = String(f || '').trim().slice(0, 30);
+        if (t && !aus.some((x) => gleich(norm(x), norm(t)))) aus.push(t);
+    }
+    return aus;
+}
 
 // ---------- Hilfen ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -788,7 +801,7 @@ function karteTab(e, el) {
     const a = e.alarm || {};
     el.style.padding = '0';
     el.style.maxWidth = 'none';
-    const texte = [...new Set([...aaoListe(a.aao), ...KARTEN_TEXTE])];
+    const texte = [...new Set([...kartenFahrzeuge(e), ...KARTEN_TEXTE])];
     const ebeneId = (e.karte && e.karte.layer && KARTEN[e.karte.layer]) ? e.karte.layer : 'osm';
     el.innerHTML = `<div class="karte-wrap">
         <div id="karte"></div>
