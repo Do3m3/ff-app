@@ -176,6 +176,8 @@ function liveListen(...es) {
         { p: 'v:', b: 'ablauf', hole: (e) => e.vorgang, setze: (e, l) => { e.vorgang = l; }, id: liveId },
         { p: 'k:', b: 'ablauf', hole: (e) => e.kraefte, setze: (e, l) => { e.kraefte = l; }, id: (x) => String((x && x.name) || '').trim().toLowerCase() },
         { p: 'm:', b: 'karte', hole: (e) => e.karte && e.karte.elemente, setze: (e, l) => { e.karte = { ...(e.karte || {}), elemente: l }; }, id: liveId },
+        // für alle gelöschte Fotos (Kennungen); kommen nur dazu, werden nie entfernt
+        { p: 'fw:', b: 'fotos', hole: (e) => e.fotoWeg, setze: (e, l) => { e.fotoWeg = l; }, id: liveId },
         {
             p: 't:', b: 'as', hole: (e) => e.atemschutz && e.atemschutz.trupps, setze: (e, l) => { e.atemschutz = { ...normAs(e.atemschutz), trupps: l }; }, id: liveId,
             // Meldungen und Zeitpunkte (angeschlossen, Ziel, Rückzug, Ende …) eines Trupps nie verlieren,
@@ -738,11 +740,29 @@ async function liveEinsatz(cfg, id) {
  * Auf anderen iPads bleiben schon übernommene Fotos erhalten.
  */
 async function liveFotos(cfg, id, ordner, dateien, sw = 'Einsatz') {
-    const fotos = await DB.fotos(id);
+    let fotos = await DB.fotos(id);
     const hoch = (await DB.einst('liveFotoHoch')) || {};
     let hochNeu = false, neu = false, arbeit = 0;
     const imSpeicher = new Map(dateien.filter((d) => d.key.startsWith(`${ordner}f/`)).map((d) => [d.key, d]));
     const keyVon = (fid) => `${ordner}f/${String(fid).replace(/[^\w-]/g, '').slice(0, 60)}.bin`;
+    // für alle gelöscht (vom aufnehmenden iPad oder vom Führungs-iPad): hier löschen, im Speicher löschen, nie wieder holen
+    const e = await DB.hole(id);
+    const weg = new Set(((e && e.fotoWeg) || []).map((x) => x.id));
+    const ausgeblendet = (await DB.einst('fotoAusgeblendet')) || {};
+    for (const f of fotos) {
+        if (!weg.has(f.id)) continue;
+        await DB.loescheFoto(f.id);
+        liveLog('info', `${sw}: Foto für alle gelöscht${f.von ? ` (von ${f.von})` : ''}`, id);
+        neu = true;
+    }
+    if (neu) fotos = await DB.fotos(id);
+    for (const fid of weg) {
+        const key = keyVon(fid);
+        if (!imSpeicher.has(key)) continue;
+        await s3Anfrage(cfg, 'DELETE', key).catch(() => {});
+        imSpeicher.delete(key);
+        if (hoch[key]) { delete hoch[key]; hochNeu = true; }
+    }
     // eigene hochladen
     for (const f of fotos) {
         if (f.von) continue;
@@ -770,6 +790,8 @@ async function liveFotos(cfg, id, ordner, dateien, sw = 'Einsatz') {
     // fremde herunterladen (neu oder geändert)
     for (const [key, d] of imSpeicher) {
         if (hoch[key]) continue;
+        const fidKey = key.slice(`${ordner}f/`.length, -4);
+        if (weg.has(fidKey) || ausgeblendet[`${id}|${fidKey}`]) continue;
         const da = fotos.find((f) => f.von && f.liveKey === key);
         if (da && da.liveEtag === d.etag) continue;
         if (arbeit >= LIVE_FOTOS_JE_RUNDE) break;

@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.30.3';
+const APP_VERSION = '1.30.4';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -3454,6 +3454,8 @@ function bereinigeEinsatz(x) {
     e.vorgang = liste(x.vorgang).map((v) => ({ ...v, id: str(v.id, 100) || neueId(), zeit: str(v.zeit, 40), text: v.text === undefined ? undefined : str(v.text) }));
     e.kraefte = liste(x.kraefte).filter((k) => k.name).map((k) => ({ id: str(k.id, 100) || neueId(), name: str(k.name, 80), ankunft: k.ankunft ? zahl(k.ankunft) : null }));
     if (x.zeichnung !== undefined) e.zeichnung = zbSauber(x.zeichnung);
+    // für alle gelöschte Fotos (nur Kennung und Zeitpunkt)
+    if (x.fotoWeg !== undefined) e.fotoWeg = liste(x.fotoWeg).map((f) => ({ id: str(f.id, 60).replace(/[^\w-]/g, ''), zeit: zahl(f.zeit) })).filter((f) => f.id).slice(-500);
     const elemente = liste(x.karte && x.karte.elemente).map((el) => {
         if (el.typ === 'text') { const p = punkt(el.p); return p ? { id: str(el.id, 100) || neueId(), typ: 'text', t: str(el.t, 40), f: /^#[0-9a-f]{3,8}$/i.test(el.f) ? el.f : '#d32f2f', p } : null; }
         if (el.typ === 'linie' || el.typ === 'mass') {
@@ -3623,7 +3625,19 @@ async function fotosTab(e, el) {
         const t = ev.target;
         if (t.dataset.gross) { const g = $('#f-gross'); $('img', g).src = t.dataset.gross; g.hidden = false; }
         if (t.id === 'f-zu' || t.id === 'f-gross') $('#f-gross').hidden = true;
-        if (t.dataset.weg && confirm('Foto löschen?')) { await DB.loescheFoto(t.dataset.weg); await zeige(); }
+        if (t.dataset.weg) {
+            const f = (await DB.fotos(aktuell.id)).find((x) => x.id === t.dataset.weg);
+            if (!f) return;
+            // Für alle löschen: das iPad, das es aufgenommen hat, oder das Führungs-iPad (ELW). Andere blenden es nur bei sich aus.
+            const fuerAlle = live.an && (!f.von || await liveIstFuehrung());
+            const frage = !live.an ? 'Foto löschen?' : fuerAlle ? 'Foto löschen? Es wird auf allen iPads gelöscht.'
+                : `Foto von ${f.von} auf diesem iPad ausblenden? Für alle löschen kann es das iPad, das es aufgenommen hat, oder das Führungs-iPad.`;
+            if (!confirm(frage)) return;
+            await DB.loescheFoto(f.id);
+            if (fuerAlle) await aendere((d) => { d.fotoWeg = [...(d.fotoWeg || []).filter((x) => x.id !== f.id), { id: f.id, zeit: Date.now() }].slice(-500); return d; }, true);
+            else if (f.von) { const aus = (await DB.einst('fotoAusgeblendet')) || {}; aus[`${aktuell.id}|${f.id}`] = Date.now(); await DB.setzeEinst('fotoAusgeblendet', Object.fromEntries(Object.entries(aus).sort((x, y) => y[1] - x[1]).slice(0, 500))); }
+            await zeige();
+        }
     });
 }
 
