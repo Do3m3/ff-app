@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.29.0';
+const APP_VERSION = '1.30.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -2244,7 +2244,19 @@ function druckDialog(titel, vorschlag, ohneErlaubt, wer = ['tf', 'tm']) {
 
 async function asTab(e, el) {
     let as = normAs(e.atemschutz);
-    const agt = String((await DB.einst('agtListe')) || '').split('\n').map((x) => x.trim()).filter((x) => x);
+    // Atemschutzgeräteträger: Gruppen aus dem Adapter (Groß Reken, Klein Reken, Maria Veen …), sonst die Liste dieses iPads
+    const agtGruppen = (await DB.einst('agtGruppen')) || [];
+    const agt = agtGruppen.length ? [...new Set(agtGruppen.flatMap((g) => g.namen))] : String((await DB.einst('agtListe')) || '').split('\n').map((x) => x.trim()).filter((x) => x);
+    let agtOffen = -1; // angetippte Gruppe (-1 = zu)
+    /** Namen zur Auswahl: bei Gruppen erst die Gruppe antippen, dann erscheinen ihre Namen */
+    const agtChips = (aktiv, chip) => {
+        if (!agtGruppen.length) return agt.map(chip).join('');
+        const g = agtGruppen[agtOffen];
+        const gewaehlt = aktiv.filter((n) => n && !(g && g.namen.includes(n)) && agt.includes(n));
+        return agtGruppen.map((x, i) => `<button type="button" class="chip agt-gruppe${i === agtOffen ? ' an' : ''}" data-agtg="${i}" aria-expanded="${i === agtOffen}">${esc(x.name)} <small>${x.namen.length}</small></button>`).join('')
+            + (g ? `<div class="agt-namen">${g.namen.length ? g.namen.map(chip).join('') : '<span class="klein-text">Keine Namen in dieser Gruppe.</span>'}</div>` : '')
+            + gewaehlt.map(chip).join('');
+    };
     const gemeldet = new Set(); // Erinnerungen, die schon gepiept haben
     const bearbeiten = new Set(); // laufende Trupps, deren Angaben gerade geändert werden
     let neuGeraet = 'PA';
@@ -2275,7 +2287,7 @@ async function asTab(e, el) {
         const belegt = imEinsatz();
         const namen = (feld) => {
             const andere = asWer(t).filter((w) => w !== feld).map((w) => t[w]);
-            return `${agt.map((n) => `<button type="button" class="chip${t[feld] === n ? ' an' : ''}${andere.includes(n) || (belegt.has(n) && t[feld] !== n) ? ' aus' : ''}" data-setze="${feld}" data-wert="${esc(n)}" data-id="${esc(t.id)}">${esc(n)}</button>`).join('')}
+            return `${agtChips([t[feld]], (n) => `<button type="button" class="chip${t[feld] === n ? ' an' : ''}${andere.includes(n) || (belegt.has(n) && t[feld] !== n) ? ' aus' : ''}" data-setze="${feld}" data-wert="${esc(n)}" data-id="${esc(t.id)}">${esc(n)}</button>`)}
                 <button type="button" class="chip" data-frei="${feld}" data-id="${esc(t.id)}">${t[feld] && !agt.includes(t[feld]) ? esc(t[feld]) : 'Name …'}</button>`;
         };
         const fz = fahrzeuge();
@@ -2284,7 +2296,7 @@ async function asTab(e, el) {
             <div><span>Truppmann</span><div class="chips">${namen('tm')}</div></div>
             ${asWer(t).includes('tm2') ? `<div><span>Truppmann 2</span><div class="chips">${namen('tm2')}<button type="button" class="chip klein" data-drei="aus" data-id="${esc(t.id)}">3. Träger entfernen</button></div></div>`
         : `<div><span>Dreiertrupp</span><div class="chips"><button type="button" class="chip" data-drei="an" data-id="${esc(t.id)}">+ 3. Atemschutzgeräteträger</button></div></div>`}
-            ${agt.length ? '' : '<p class="klein-text">Tipp: Namen der Atemschutzgeräteträger unter Einrichtung hinterlegen – dann nur noch antippen.</p>'}
+            ${agt.length || agtGruppen.length ? '' : '<p class="klein-text">Tipp: Namen der Atemschutzgeräteträger unter Einrichtung hinterlegen – dann nur noch antippen.</p>'}
             <div><span>Einsatzzeit dieses Trupps</span><div class="chips">${[...AS_TRUPPZEITEN, ...(AS_TRUPPZEITEN.includes(truppMinuten(t, as.minuten)) ? [] : [truppMinuten(t, as.minuten)])].map((m) => `<button type="button" class="chip klein${truppMinuten(t, as.minuten) === m ? ' an' : ''}" data-tminuten="${m}" data-id="${esc(t.id)}">${m} min</button>`).join('')}<button type="button" class="chip klein" data-tminuten-frei="${esc(t.id)}">andere …</button></div></div>
             <div><span>Anfangsdruck TF</span><div class="chips">${chipsWahl('tf0', AS_ANFANG, t.tf0, t.id)}<button type="button" class="chip${t.tf0 && !AS_ANFANG.includes(t.tf0) ? ' an' : ''}" data-anfang="tf0" data-id="${esc(t.id)}">${t.tf0 && !AS_ANFANG.includes(t.tf0) ? `${esc(t.tf0)} bar` : 'anderer'}</button></div></div>
             ${asWer(t).filter((w) => w !== 'tf').map((w) => `<div><span>Anfangsdruck ${asKurz(w)}</span><div class="chips">${chipsWahl(`${w}0`, AS_ANFANG, t[`${w}0`], t.id)}<button type="button" class="chip${t[`${w}0`] && !AS_ANFANG.includes(t[`${w}0`]) ? ' an' : ''}" data-anfang="${w}0" data-id="${esc(t.id)}">${t[`${w}0`] && !AS_ANFANG.includes(t[`${w}0`]) ? `${esc(t[`${w}0`])} bar` : 'anderer'}</button></div></div>`).join('')}
@@ -2352,7 +2364,9 @@ async function asTab(e, el) {
                 </div>
                 <div class="as-wahl mt">
                     <div><span>Erwartete Einsatzzeit Pressluftatmer (Vorgabe für neue Trupps)</span><div class="chips">${[...AS_ZEITEN, ...(AS_ZEITEN.includes(as.minuten) ? [] : [as.minuten])].map((m) => `<button type="button" class="chip${as.minuten === m ? ' an' : ''}" data-minuten="${m}">${m} min</button>`).join('')}<button type="button" class="chip" data-minuten-frei>andere …</button></div></div>
-                    <div><span>Überwachung durch</span><div class="chips">${[...new Set([...agt, as.ueberwacher].filter((x) => x))].map((n) => `<button type="button" class="chip klein${as.ueberwacher === n ? ' an' : ''}" data-ueberwacher="${esc(n)}">${esc(n)}</button>`).join('')}<button type="button" class="chip klein" data-ueberwacher-frei>Name …</button></div></div>
+                    <div><span>Überwachung durch</span><div class="chips">${agtGruppen.length
+        ? agtChips([as.ueberwacher], (n) => `<button type="button" class="chip klein${as.ueberwacher === n ? ' an' : ''}" data-ueberwacher="${esc(n)}">${esc(n)}</button>`) + (as.ueberwacher && !agt.includes(as.ueberwacher) ? `<button type="button" class="chip klein an" data-ueberwacher="${esc(as.ueberwacher)}">${esc(as.ueberwacher)}</button>` : '')
+        : [...new Set([...agt, as.ueberwacher].filter((x) => x))].map((n) => `<button type="button" class="chip klein${as.ueberwacher === n ? ' an' : ''}" data-ueberwacher="${esc(n)}">${esc(n)}</button>`).join('')}<button type="button" class="chip klein" data-ueberwacher-frei>Name …</button></div></div>
                     <div><span>Gerät für neue Trupps</span><div class="chips">${Object.entries(AS_GERAETE).map(([k, g]) => `<button type="button" class="chip${neuGeraet === k ? ' an' : ''}" data-neugeraet="${k}">${esc(g.name)}</button>`).join('')}</div></div>
                     <div><span>Trupp anlegen</span><div class="chips">${AS_NAMEN.map((n) => `<button type="button" class="chip" data-neu="${esc(n)}">+ ${esc(n)}</button>`).join('')}
                         <button type="button" class="chip" data-neu-frei>+ Eigener Trupp …</button>
@@ -2410,6 +2424,7 @@ async function asTab(e, el) {
         if (!b) return;
         try { asTon = asTon || new (window.AudioContext || window.webkitAudioContext)(); if (asTon.state === 'suspended') asTon.resume(); } catch (err) { /* ohne Ton */ }
         if (b.dataset.minuten) { const m = Number(b.dataset.minuten); await speichere((a) => { a.minuten = m; a.trupps.forEach((y) => { if (!y.start && (y.geraet || 'PA') === 'PA') y.minuten = m; }); }); return; }
+        if (b.dataset.agtg !== undefined) { const i = Number(b.dataset.agtg); agtOffen = agtOffen === i ? -1 : i; zeichne(); return; }
         if (b.dataset.ueberwacher !== undefined) { as.ueberwacher = as.ueberwacher === b.dataset.ueberwacher ? '' : b.dataset.ueberwacher; await speichere(() => {}); return; }
         if (b.hasAttribute('data-ueberwacher-frei')) { const n = prompt('Atemschutzüberwachung durch:', as.ueberwacher || ''); if (n !== null) { as.ueberwacher = n.trim(); await speichere(() => {}); } return; }
         if (b.dataset.neu) { await speichere((a) => neuerTrupp(a, b.dataset.neu)); return; }
@@ -4229,7 +4244,7 @@ async function zeigeEinrichtung() {
                 <label class="feld ganz"><span>Standard-Rufgruppen (je Zeile: Zweck; Rufgruppe; TMO oder DMO)</span><textarea id="e-funk" placeholder="Einsatz; …; TMO&#10;Atemschutz; …; DMO">${esc(funkVorlage)}</textarea>
                     <small>Im Reiter Funk mit einem Knopf übernehmen.</small></label>
                 <label class="feld ganz"><span>Atemschutzgeräteträger (je Zeile ein Name)</span><textarea id="e-agt" placeholder="Müller&#10;Schmidt">${esc(agtListe)}</textarea>
-                    <small>Im Reiter Atemschutz nur noch antippen. Bleibt nur auf diesem iPad.</small></label>
+                    <small>Im Reiter Atemschutz nur noch antippen. Bleibt nur auf diesem iPad. Pflegt der Adapter die Namen (Gruppen Groß Reken, Klein Reken, Maria Veen), gilt dessen Liste.</small></label>
                 <label class="feld"><span>Archiv: abgeschlossene Einsätze löschen nach</span><select id="e-aufb">
                     ${[[0, 'nie'], [30, '30 Tagen'], [90, '90 Tagen'], [180, '180 Tagen'], [365, '1 Jahr']].map(([v, l]) => `<option value="${v}" ${Number(aufbewahrung) === v ? 'selected' : ''}>${l}</option>`).join('')}
                 </select>
@@ -4542,6 +4557,7 @@ const KONFIG_FELDER = {
     schnellAn: { art: 'janein', el: '#e-schnell' },
     kartenZeichen: { art: 'janein', el: '#e-tz' },
     quittung: { art: 'janein', el: '#e-quittung' },
+    agt: { art: 'agt', el: '#e-agt' }, // kommt für alle verwalteten iPads gemeinsam (Gruppen der Atemschutzgeräteträger)
     ggStichwort: { art: 'janein', start: true, el: '#e-gg-sw' },
     fmKurz: { art: 'text', max: 80, start: true, el: '#e-fm-kurz' },
     bmaKurz: { art: 'text', max: 80, start: true, el: '#e-bma-kurz' },
@@ -4557,12 +4573,19 @@ const KONFIG_NAMEN = {
     geraetename: 'Gerätename', rolle: 'Rolle', design: 'Darstellung', wachBleiben: 'Bildschirm', wetterAuto: 'Wetter', dwdAn: 'DWD-Warnungen',
     schnellAn: 'Schnellmeldungen', kartenZeichen: 'Taktische Zeichen', quittung: 'Empfangsbestätigung', ggStichwort: 'Gefahrgut-Kachel',
     fmKurz: 'Kurzbefehl Field Maps', bmaKurz: 'Kurzbefehl BMA', erKurz: 'Kurzbefehl Euro Rescue', ggKurz: 'Kurzbefehl Gefahrgut',
-    berichtAn: 'E-Mail Einsatzberichte', berichtKurz: 'Kurzbefehl Einsatzberichte', funkLeitstelle: 'Leitstelle', funkVorlage: 'Rufgruppen', aufbewahrungTage: 'Archiv',
+    agt: 'Atemschutzgeräteträger', berichtAn: 'E-Mail Einsatzberichte', berichtKurz: 'Kurzbefehl Einsatzberichte', funkLeitstelle: 'Leitstelle', funkVorlage: 'Rufgruppen', aufbewahrungTage: 'Archiv',
 };
 /** Ein Wert aus dem Adapter, geprüft; undefined = ungültig (wird ignoriert) */
 function konfigWert(feld, w) {
     const f = KONFIG_FELDER[feld];
     if (!f) return undefined;
+    if (f.art === 'agt') {
+        if (!Array.isArray(w)) return undefined;
+        const name = (t, n) => String(t).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+        const gruppen = w.slice(0, 10).filter((g) => g && typeof g.name === 'string' && name(g.name, 40) && Array.isArray(g.namen))
+            .map((g) => ({ name: name(g.name, 40), namen: [...new Set(g.namen.filter((n) => typeof n === 'string').map((n) => name(n, 60)).filter((n) => n))].slice(0, 200) }));
+        return gruppen.length ? gruppen : undefined;
+    }
     if (f.art === 'janein') return typeof w === 'boolean' ? w : undefined;
     if (f.art === 'wahl') return f.werte.includes(w) ? w : undefined;
     if (typeof w !== 'string') return undefined;
@@ -4576,14 +4599,18 @@ async function konfigAnwenden(d, kennung) {
     if (d && alt && alt.ts > d.ts) return false; // älterer Stand (z. B. wieder eingespielt): nicht übernehmen
     const roh = (d && kennung && d.geraete[kennung]) || null;
     const felder = {};
-    if (roh && typeof roh === 'object') for (const [k, w] of Object.entries(roh)) { const x = konfigWert(k, w); if (x !== undefined) felder[k] = x; }
+    if (roh && typeof roh === 'object') for (const [k, w] of Object.entries(roh)) { if (k === 'agt') continue; const x = konfigWert(k, w); if (x !== undefined) felder[k] = x; }
+    // Atemschutzgeräteträger gelten für alle vom Adapter verwalteten iPads
+    if (roh && typeof roh === 'object' && d.agt !== undefined) { const x = konfigWert('agt', d.agt); if (x !== undefined) felder.agt = x; }
     let start = { ...appStart }, startNeu = false;
     for (const [k, w] of Object.entries(felder)) {
         if (KONFIG_FELDER[k].start) { if (start[k] !== w) { start[k] = w; startNeu = true; } continue; }
+        if (k === 'agt') { if (JSON.stringify(await DB.einst('agtGruppen')) !== JSON.stringify(w)) await DB.setzeEinst('agtGruppen', w); continue; }
         if (JSON.stringify(await DB.einst(k)) !== JSON.stringify(w)) await DB.setzeEinst(k, w);
         if (k === 'design') setzeDesign(w);
     }
     if (startNeu) { appStart = start; await DB.setzeEinst('appStart', start); }
+    if (!felder.agt && (await DB.einst('agtGruppen'))) await DB.setzeEinst('agtGruppen', null); // wieder die Liste dieses iPads
     // Rolle aus dem Adapter: gilt ohne Führungs-Passwort (der Adapter ist die vertrauenswürdige Stelle)
     const nachweis = await DB.einst('fuehrungNachweis');
     if (felder.rolle === 'fuehrung' && nachweis !== 'adapter' && !liveFuehrungFrei(nachweis)) await DB.setzeEinst('fuehrungNachweis', 'adapter');
