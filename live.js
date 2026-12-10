@@ -752,7 +752,7 @@ async function liveFotos(cfg, id, ordner, dateien, sw = 'Einsatz') {
         if (arbeit >= LIVE_FOTOS_JE_RUNDE) break;
         arbeit++;
         const geraetName = (await DB.einst('geraetename')) || 'iPad';
-        const daten = await liveVerpackeFoto({ v: 1, art: 'foto', einsatz: String(id), id: f.id, zeit: f.zeit, w: f.w, h: f.h, notiz: f.notiz || '', von: geraetName, ts: Date.now() },
+        const daten = await liveVerpackeFoto({ v: 1, art: 'foto', einsatz: String(id), id: f.id, zeit: f.zeit, w: f.w, h: f.h, notiz: f.notiz || '', von: geraetName, geraet: live.geraet, ts: Date.now() },
             new Uint8Array(await f.bild.arrayBuffer()), key);
         if (daten.length > LIVE_MAX) continue;
         await s3Pruefe(await s3Anfrage(cfg, 'PUT', key, { body: daten, typ: 'application/octet-stream' }));
@@ -781,6 +781,21 @@ async function liveFotos(cfg, id, ordner, dateien, sw = 'Einsatz') {
         if (m.art !== 'foto' || String(m.einsatz) !== String(id) || !m.daten || m.daten.length < 4 || m.daten[0] !== 0xff || m.daten[1] !== 0xd8) continue;
         const fid = String(m.id || '').replace(/[^\w-]/g, '').slice(0, 60);
         if (!fid || fotos.some((f) => f.id === fid && !f.von)) continue;
+        // Eigenes Foto, das hier nicht mehr da ist (z. B. derselbe Einsatz neu alarmiert, nachdem er gelöscht wurde):
+        // als eigenes wiederherstellen, ohne den Reiter Fotos blinken zu lassen
+        const eigenerName = String((await DB.einst('geraetename')) || '').trim();
+        const eigenes = m.geraet ? m.geraet === live.geraet : !!eigenerName && String(m.von || '') === eigenerName;
+        if (eigenes) {
+            const zeit = Number(m.zeit) || Date.now(), notiz = String(m.notiz || '').slice(0, 500);
+            await DB.speichereFoto({
+                id: fid, einsatz: id, zeit, bild: new Blob([m.daten], { type: 'image/jpeg' }),
+                w: Math.max(1, Math.min(10000, Number(m.w) || 1)), h: Math.max(1, Math.min(10000, Number(m.h) || 1)), notiz,
+            });
+            hoch[key] = `${zeit}|${notiz}|${m.daten.length}`; hochNeu = true;
+            liveLog('runter', `${sw}: eigenes Foto aus dem Speicher wiederhergestellt (${liveKb(bytes.length)})`, id);
+            neu = true;
+            continue;
+        }
         await DB.speichereFoto({
             id: fid, einsatz: id, zeit: Number(m.zeit) || Date.now(), bild: new Blob([m.daten], { type: 'image/jpeg' }),
             w: Math.max(1, Math.min(10000, Number(m.w) || 1)), h: Math.max(1, Math.min(10000, Number(m.h) || 1)),

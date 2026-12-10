@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.30.2';
+const APP_VERSION = '1.30.3';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -2259,7 +2259,9 @@ async function asTab(e, el) {
     let as = normAs(e.atemschutz);
     // Atemschutzgeräteträger: Gruppen aus dem Adapter (Groß Reken, Klein Reken, Maria Veen …), sonst die Liste dieses iPads
     const agtGruppen = (await DB.einst('agtGruppen')) || [];
-    const agt = agtGruppen.length ? [...new Set(agtGruppen.flatMap((g) => g.namen))] : String((await DB.einst('agtListe')) || '').split('\n').map((x) => x.trim()).filter((x) => x);
+    const abc = (a, b) => a.localeCompare(b, 'de', { sensitivity: 'base' });
+    for (const g of agtGruppen) g.namen = [...g.namen].sort(abc);
+    const agt = agtGruppen.length ? [...new Set(agtGruppen.flatMap((g) => g.namen))] : [...new Set(String((await DB.einst('agtListe')) || '').split('\n').map((x) => x.trim()).filter((x) => x))].sort(abc);
     const agtOffen = new Map(); // je Feld (Trupp + Truppführer/Truppmann, Überwachung) die angetippte Gruppe
     /** Namen zur Auswahl: bei Gruppen erst die Gruppe antippen, dann erscheinen ihre Namen (je Feld für sich) */
     const agtChips = (aktiv, chip, feldKey) => {
@@ -4597,7 +4599,7 @@ function konfigWert(feld, w) {
         if (!Array.isArray(w)) return undefined;
         const name = (t, n) => String(t).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
         const gruppen = w.slice(0, 10).filter((g) => g && typeof g.name === 'string' && name(g.name, 40) && Array.isArray(g.namen))
-            .map((g) => ({ name: name(g.name, 40), namen: [...new Set(g.namen.filter((n) => typeof n === 'string').map((n) => name(n, 60)).filter((n) => n))].slice(0, 200) }));
+            .map((g) => ({ name: name(g.name, 40), namen: [...new Set(g.namen.filter((n) => typeof n === 'string').map((n) => name(n, 60)).filter((n) => n))].sort((a, b) => a.localeCompare(b, 'de', { sensitivity: 'base' })).slice(0, 200) }));
         return gruppen.length ? gruppen : undefined;
     }
     if (f.art === 'janein') return typeof w === 'boolean' ? w : undefined;
