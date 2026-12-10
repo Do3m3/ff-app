@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.31.1';
+const APP_VERSION = '1.32.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -163,6 +163,11 @@ async function route() {
         if (!(await einrichtungFreigeben())) { location.hash = '#/'; return; }
         document.body.classList.add('detail');
         await zeigeEinrichtung();
+    } else if (teileH[0] === 'status' && ST.an) {
+        aktuell = null;
+        document.body.classList.add('detail');
+        $('#haupt').innerHTML = `<div class="kopf"><div class="zeile"><a class="knopf zweit klein zurueck" href="#/">${LISTE_KNOPF}</a><div class="titel"><h1>Fahrzeugstatus</h1></div></div></div><div class="inhalt" id="inhalt"></div>`;
+        await statusSeite($('#inhalt'));
     } else if (teileH[0] === 'neu') {
         aktuell = null;
         document.body.classList.add('detail');
@@ -170,8 +175,9 @@ async function route() {
     } else {
         aktuell = null;
         document.body.classList.remove('detail');
+        const stKnopf = ST.an ? '<p><a class="knopf zweit" href="#/status">Fahrzeugstatus</a></p>' : '';
         $('#haupt').innerHTML = einsaetze.length
-            ? '<div class="leerseite"><div><h2>Einsatz auswählen</h2><p>Links einen Einsatz antippen.</p></div></div>'
+            ? `<div class="leerseite"><div><h2>Einsatz auswählen</h2><p>Links einen Einsatz antippen.</p>${stKnopf}</div></div>`
             : `<div class="leerseite"><div><h2>Willkommen</h2><p>Noch keine Einsätze vorhanden.</p>
                <p><a class="knopf" href="#/einrichtung">Einrichtung öffnen</a></p></div></div>`;
     }
@@ -181,7 +187,7 @@ async function route() {
 
 function kopf(e, tab) {
     const a = e.alarm || {};
-    const reiter = [['uebersicht', 'Übersicht'], ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['rea', 'Reanimation'], ['vu', 'VU'], ['fotos', 'Fotos'], ['as', 'Atemschutz'], ['funk', 'Funk'], ['prot', 'Protokoll'], ['mehr', 'Export']];
+    const reiter = [['uebersicht', 'Übersicht'], ...(ST.an ? [['status', 'Status']] : []), ['karte', 'Karte'], ['ablauf', 'Ablauf'], ['blatt', 'Arbeitsblatt'], ['rea', 'Reanimation'], ['vu', 'VU'], ['fotos', 'Fotos'], ['as', 'Atemschutz'], ['funk', 'Funk'], ['prot', 'Protokoll'], ['mehr', 'Export']];
     if (tab === 'fotos') fotoNeuWeg(e.id);
     const fotoNeu = tab !== 'fotos' && fotoNeuDa(e.id);
     return `<div class="kopf">
@@ -200,7 +206,7 @@ const truppsAktiv = (e) => ((e.atemschutz && e.atemschutz.trupps) || []).some((t
 
 function zeigeEinsatz(e, tab) {
     const haupt = $('#haupt');
-    const inhalte = { uebersicht, karte: karteTab, ablauf, as: asTab, funk: funkTab, blatt: blattTab, vu: vuTab, rea: reaTab, prot: protTab, fotos: fotosTab, mehr };
+    const inhalte = { uebersicht, status: statusTab, karte: karteTab, ablauf, as: asTab, funk: funkTab, blatt: blattTab, vu: vuTab, rea: reaTab, prot: protTab, fotos: fotosTab, mehr };
     const f = inhalte[tab] || uebersicht;
     haupt.innerHTML = kopf(e, tab) + '<div class="inhalt" id="inhalt"></div>';
     haupt.scrollTop = 0;
@@ -281,6 +287,7 @@ function uebersicht(e, el) {
         ${e.test ? '<div class="info" style="margin:0 0 12px">Test-Einsatz – kein echter Alarm.</div>' : ''}
         <div id="dwd-box"></div>
         <div class="raster">
+            ${ST.an && ST.fz ? '<div class="voll" id="status-box"></div>' : ''}
             <section class="karte-box voll">
                 <h3>Ausrückefolge (AAO)</h3>
                 ${aao.length ? `<div class="aao">${aao.map((x) => `<span>${esc(x)}</span>`).join('')}</div>` : ''}
@@ -318,6 +325,7 @@ function uebersicht(e, el) {
     const bm = $('[data-bma-app]', el);
     if (bm) bm.onclick = () => oeffneBma(a.bma);
     zeigeDwd(e);
+    statusNeu();
     const gg = $('[data-gg-app]', el);
     if (gg) gg.onclick = () => oeffneGefahrgut(e);
 }
@@ -4577,6 +4585,176 @@ async function zeigeEinrichtung() {
     konfigSperren((await DB.einst('adapterKonfig')) || null);
 }
 
+// ---------- Fahrzeugstatus (über den Adapter eingeschaltet, standardmäßig aus) ----------
+/**
+ * Status 1–4 je Fahrzeug, nur intern (nicht an die Leitstelle, ersetzt nicht die Statusmeldung über Funk).
+ * Automatik über den Standort des iPads, nur solange die App geöffnet ist:
+ *   3 = nach einem Alarm (höchstens 30 min alt) die Wache verlassen, 4 = näher als 100 m an der Einsatzstelle,
+ *   1 = weiter als 300 m von der Einsatzstelle weg, 2 = zurück im Umkreis der Wache.
+ * Jeder Wechsel braucht 20 Sekunden lang dieselbe Lage. Von Hand lässt sich jeder Status jederzeit setzen.
+ */
+const ST = { an: false, fz: '', wache: null, watch: null, takt: null, pos: null, kand: null, alarmDrin: '', gpsFehler: '' };
+const ST_EINSATZ_NAH = 100;    // Status 4 ab diesem Abstand zur Einsatzstelle (m)
+const ST_EINSATZ_WEG = 300;    // Status 1 ab diesem Abstand zur Einsatzstelle (m)
+const ST_STABIL = 20000;       // so lange muss die Lage gleich bleiben (ms)
+const ST_ALARM_FENSTER = 30 * 60000; // Status 3 nur so lange nach dem Alarm
+const ST_GENAU = 100;          // Standorte mit schlechterer Genauigkeit (m) werden nicht verwendet
+const ST_POS_ALTER = 180000;   // ältere Standorte nicht mehr verwenden (ms)
+
+function abstandM(a, b) {
+    const r = (x) => (x * Math.PI) / 180;
+    const dLat = r(b.lat - a.lat), dLon = r(b.lon - a.lon);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLon / 2) ** 2;
+    return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** Neuer Status aus der Lage (0 = keiner). Reine Funktion, damit sie sich prüfen lässt. */
+function statusKandidat(x) {
+    const { s, sTs, dW, r, dE, alarmT, drin, jetzt } = x;
+    if (s === 3 && dE <= ST_EINSATZ_NAH) return 4;
+    if (s === 4 && dE > ST_EINSATZ_WEG) return dW <= r ? 2 : 1;
+    if (dW <= r && (s === 0 || s === 1 || (s === 4 && dE > ST_EINSATZ_NAH) || (s === 3 && jetzt - sTs > 2 * 60000))) return 2;
+    if (s !== 3 && s !== 4 && drin && dW > r && alarmT && jetzt - alarmT <= ST_ALARM_FENSTER) return 3;
+    return 0;
+}
+
+/** Jüngster offener Einsatz mit Alarm in den letzten 3 Stunden */
+function statusAlarm(jetzt) {
+    let best = null;
+    for (const e of einsaetze) {
+        if (!e || e.abgeschlossen) continue;
+        const t = e.letzterAlarm || e.angelegt || 0;
+        if (jetzt - t > 3 * 3600000 || t > jetzt + 60000) continue;
+        if (!best || t > best.t) best = { e, t };
+    }
+    if (!best) return null;
+    const a = best.e.alarm || {};
+    const lat = parseFloat(a.lat), lon = parseFloat(a.lon);
+    return { id: best.e.id, t: best.t, ort: Number.isFinite(lat) && Number.isFinite(lon) && !(lat === 0 && lon === 0) ? { lat, lon } : null };
+}
+
+async function statusStarten() {
+    const wache = (await DB.einst('statusWache')) || null;
+    const fz = (await DB.einst('fahrzeug')) || '';
+    ST.an = !!wache;
+    ST.wache = wache;
+    ST.fz = wache && STATUS_FAHRZEUGE.includes(fz) ? fz : '';
+    const gps = ST.an && !!ST.fz && typeof navigator !== 'undefined' && 'geolocation' in navigator;
+    if (gps && ST.watch === null) {
+        ST.watch = navigator.geolocation.watchPosition(statusPosition, statusGpsFehler, { enableHighAccuracy: true, maximumAge: 5000, timeout: 60000 });
+        ST.takt = setInterval(() => { statusPruefen().catch(() => {}); }, 5000);
+    } else if (!gps && ST.watch !== null) {
+        navigator.geolocation.clearWatch(ST.watch);
+        clearInterval(ST.takt);
+        ST.watch = null; ST.takt = null; ST.pos = null; ST.kand = null;
+    }
+    statusNeu();
+}
+function statusPosition(p) {
+    const c = p && p.coords;
+    if (!c || !Number.isFinite(c.latitude) || !Number.isFinite(c.longitude)) return;
+    ST.gpsFehler = '';
+    ST.letzteGenau = Math.round(c.accuracy || 0);
+    if ((c.accuracy || 9999) > ST_GENAU) return;
+    ST.pos = { lat: c.latitude, lon: c.longitude, acc: Math.round(c.accuracy || 0), zeit: Date.now() };
+    statusPruefen().catch(() => {});
+}
+function statusGpsFehler(err) {
+    ST.gpsFehler = err && err.code === 1 ? 'Standort für die App nicht erlaubt (Einstellungen → Datenschutz → Ortungsdienste).' : 'Zurzeit kein Standort.';
+    if ($('#st-pos')) $('#st-pos').innerHTML = statusPosHtml();
+}
+
+async function statusAktuell() {
+    if (!ST.fz) return null;
+    const alle = (await DB.einst('statusAlle')) || {};
+    return alle[ST.fz] || null;
+}
+
+/** Lage prüfen und – wenn 20 s lang gleich – den Status setzen */
+async function statusPruefen() {
+    const jetzt = Date.now();
+    if (!ST.an || !ST.fz || !ST.wache || !ST.pos || jetzt - ST.pos.zeit > ST_POS_ALTER) { ST.kand = null; return; }
+    const x = await statusAktuell();
+    const alarm = statusAlarm(jetzt);
+    const dW = abstandM(ST.pos, ST.wache);
+    const dE = alarm && alarm.ort ? abstandM(ST.pos, alarm.ort) : Infinity;
+    if (alarm && dW <= ST.wache.r && !(x && (x.s === 3 || x.s === 4) && x.ts >= alarm.t)) ST.alarmDrin = `${alarm.id}|${alarm.t}`;
+    const k = statusKandidat({ s: x ? x.s : 0, sTs: x ? x.ts : 0, dW, r: ST.wache.r, dE, alarmT: alarm ? alarm.t : 0, drin: !!alarm && ST.alarmDrin === `${alarm.id}|${alarm.t}`, jetzt });
+    if ($('#st-pos')) $('#st-pos').innerHTML = statusPosHtml(dW, dE);
+    if (!k) { ST.kand = null; return; }
+    if (!ST.kand || ST.kand.s !== k) { ST.kand = { s: k, seit: jetzt }; return; }
+    if (jetzt - ST.kand.seit >= ST_STABIL) await statusSetzen(k, 'auto');
+}
+
+async function statusSetzen(s, quelle) {
+    if (!ST.fz || ![1, 2, 3, 4].includes(s)) return;
+    const ts = Date.now();
+    ST.kand = null;
+    if (s === 3) ST.alarmDrin = '';
+    await DB.setzeEinst('statusEigen', { fz: ST.fz, s, ts, quelle, offen: true });
+    const alle = (await DB.einst('statusAlle')) || {};
+    alle[ST.fz] = { fz: ST.fz, s, ts, quelle, name: String((await DB.einst('geraetename')) || '').slice(0, 60) };
+    await DB.setzeEinst('statusAlle', alle);
+    if (typeof liveAnstossen === 'function') liveAnstossen();
+    if (quelle === 'auto') toast(`Status ${s} – ${STATUS_TEXT[s]}`);
+    statusNeu();
+}
+
+// ---------- Anzeige ----------
+const statusChip = (s) => `<span class="st-chip${s ? ` st${s}` : ''}">${s || '–'}</span>`;
+function statusSeit(x) {
+    const heute = new Date().toDateString() === new Date(x.ts).toDateString();
+    return `${heute ? '' : `${datum(x.ts)} `}${uhr(x.ts)} Uhr`;
+}
+function statusPosHtml(dW, dE) {
+    if (ST.gpsFehler) return `<div class="warnung">${esc(ST.gpsFehler)}</div>`;
+    if (!ST.pos) return `<div class="klein-text">Warte auf den Standort …${ST.letzteGenau ? ` (zurzeit zu ungenau: ±${ST.letzteGenau} m)` : ''}</div>`;
+    const m = (d) => (d >= 1000 ? `${zahlDe(d / 1000, 1)} km` : `${Math.round(d)} m`);
+    const w = dW === undefined && ST.wache ? abstandM(ST.pos, ST.wache) : dW;
+    return `<div class="klein-text">Standort ±${ST.pos.acc} m · zur Wache ${m(w)}${Number.isFinite(dE) ? ` · zur Einsatzstelle ${m(dE)}` : ''}</div>`;
+}
+async function statusBoxHtml() {
+    if (!ST.an || !ST.fz) return '';
+    const x = await statusAktuell();
+    return `<section class="karte-box status-box">
+        <h3>Status ${esc(ST.fz)}</h3>
+        <div class="st-eigen">${statusChip(x && x.s)}<div><div class="wert gross">${x ? esc(STATUS_TEXT[x.s]) : 'Noch kein Status'}</div>
+            ${x ? `<div class="klein-text">seit ${statusSeit(x)} · ${x.quelle === 'auto' ? 'automatisch' : 'von Hand'}${x.name ? ` · ${esc(x.name)}` : ''}</div>` : ''}</div></div>
+        <div class="st-knoepfe">${[1, 2, 3, 4].map((n) => `<button type="button" class="st-k st${n}${x && x.s === n ? ' aktiv' : ''}" data-status="${n}"><b>${n}</b><small>${esc(STATUS_TEXT[n])}</small></button>`).join('')}</div>
+        <div id="st-pos">${statusPosHtml()}</div>
+    </section>`;
+}
+async function statusTabelleHtml() {
+    const alle = (await DB.einst('statusAlle')) || {};
+    return `<section class="karte-box"><h3>Alle Fahrzeuge</h3><table class="tab st-tab"><tbody>${STATUS_FAHRZEUGE.map((fz) => {
+        const x = alle[fz];
+        const alt = x && Date.now() - x.ts > 12 * 3600000;
+        return `<tr class="${fz === ST.fz ? 'eigen' : ''}${alt ? ' alt' : ''}"><td><b>${esc(fz)}</b></td><td>${statusChip(x && x.s)}</td><td>${x ? esc(STATUS_TEXT[x.s]) : '<span class="klein-text">kein Status</span>'}</td>
+            <td class="klein-text">${x ? `${statusSeit(x)}<br>${x.quelle === 'auto' ? 'automatisch' : 'von Hand'}${x.name ? ` · ${esc(x.name)}` : ''}` : ''}</td></tr>`;
+    }).join('')}</tbody></table>
+    <div class="klein-text mt">Nur zur Übersicht für uns – geht nicht an die Leitstelle und ersetzt nicht die Statusmeldung über Funk. Die Automatik läuft nur, solange die App auf dem iPad geöffnet ist.${live.an ? '' : ' Ohne Live-Abgleich wird kein Status übertragen.'}</div></section>`;
+}
+async function statusSeite(el) {
+    if (!ST.an) { el.innerHTML = '<div class="info">Der Fahrzeugstatus ist im Adapter nicht eingeschaltet.</div>'; return; }
+    el.innerHTML = `<div class="raster st-seite">${ST.fz ? `<div class="voll" id="status-box">${await statusBoxHtml()}</div>` : '<div class="voll info">Diesem iPad ist im Adapter kein Fahrzeug zugeordnet – nur Anzeige.</div>'}
+        <div class="voll" id="status-tabelle">${await statusTabelleHtml()}</div></div>`;
+}
+const statusTab = (e, el) => { statusSeite(el); };
+/** Nach einer Änderung (eigene oder von anderen iPads): sichtbare Anzeigen auffrischen */
+async function statusNeu() {
+    if (typeof document === 'undefined') return;
+    const box = $('#status-box');
+    if (box) box.innerHTML = await statusBoxHtml();
+    const tab = $('#status-tabelle');
+    if (tab) tab.innerHTML = await statusTabelleHtml();
+}
+if (typeof document !== 'undefined') {
+    document.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest && ev.target.closest('[data-status]');
+        if (b) statusSetzen(Number(b.dataset.status), 'hand').catch(() => {});
+    });
+}
+
 // ---------- Einstellungen aus dem Adapter ----------
 /** Was der Adapter einstellen darf: Art, Ort der Einstellung, Element in der Einrichtung. Schlüssel, Passwörter und
  *  personenbezogene Listen (Atemschutzgeräteträger) gehören nicht dazu und bleiben nur auf dem iPad. */
@@ -4591,6 +4769,8 @@ const KONFIG_FELDER = {
     kartenZeichen: { art: 'janein', el: '#e-tz' },
     quittung: { art: 'janein', el: '#e-quittung' },
     agt: { art: 'agt', el: '#e-agt' }, // kommt für alle verwalteten iPads gemeinsam (Gruppen der Atemschutzgeräteträger)
+    fahrzeug: { art: 'wahl', werte: STATUS_FAHRZEUGE, el: '#e-fahrzeug' }, // Fahrzeugstatus: auf welchem Fahrzeug dieses iPad fährt
+    statusWache: { art: 'wache', el: '#e-statuswache' }, // Fahrzeugstatus: Wache (kommt für alle verwalteten iPads gemeinsam)
     ggStichwort: { art: 'janein', start: true, el: '#e-gg-sw' },
     fmKurz: { art: 'text', max: 80, start: true, el: '#e-fm-kurz' },
     bmaKurz: { art: 'text', max: 80, start: true, el: '#e-bma-kurz' },
@@ -4607,6 +4787,7 @@ const KONFIG_NAMEN = {
     schnellAn: 'Schnellmeldungen', kartenZeichen: 'Taktische Zeichen', quittung: 'Empfangsbestätigung', ggStichwort: 'Gefahrgut-Kachel',
     fmKurz: 'Kurzbefehl Field Maps', bmaKurz: 'Kurzbefehl BMA', erKurz: 'Kurzbefehl Euro Rescue', ggKurz: 'Kurzbefehl Gefahrgut',
     agt: 'Atemschutzgeräteträger', berichtAn: 'E-Mail Einsatzberichte', berichtKurz: 'Kurzbefehl Einsatzberichte', funkLeitstelle: 'Leitstelle', funkVorlage: 'Rufgruppen', aufbewahrungTage: 'Archiv',
+    fahrzeug: 'Fahrzeug', statusWache: 'Fahrzeugstatus',
 };
 /** Ein Wert aus dem Adapter, geprüft; undefined = ungültig (wird ignoriert) */
 function konfigWert(feld, w) {
@@ -4618,6 +4799,12 @@ function konfigWert(feld, w) {
         const gruppen = w.slice(0, 10).filter((g) => g && typeof g.name === 'string' && name(g.name, 40) && Array.isArray(g.namen))
             .map((g) => ({ name: name(g.name, 40), namen: [...new Set(g.namen.filter((n) => typeof n === 'string').map((n) => name(n, 60)).filter((n) => n))].sort((a, b) => a.localeCompare(b, 'de', { sensitivity: 'base' })).slice(0, 200) }));
         return gruppen.length ? gruppen : undefined;
+    }
+    if (f.art === 'wache') {
+        if (!w || typeof w !== 'object') return undefined;
+        const lat = Number(w.lat), lon = Number(w.lon), r = Math.round(Number(w.r) || 100);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180 || (lat === 0 && lon === 0)) return undefined;
+        return { lat: Math.round(lat * 1e6) / 1e6, lon: Math.round(lon * 1e6) / 1e6, r: Math.min(100, Math.max(20, r)) };
     }
     if (f.art === 'janein') return typeof w === 'boolean' ? w : undefined;
     if (f.art === 'wahl') return f.werte.includes(w) ? w : undefined;
@@ -4632,9 +4819,12 @@ async function konfigAnwenden(d, kennung) {
     if (d && alt && alt.ts > d.ts) return false; // älterer Stand (z. B. wieder eingespielt): nicht übernehmen
     const roh = (d && kennung && d.geraete[kennung]) || null;
     const felder = {};
-    if (roh && typeof roh === 'object') for (const [k, w] of Object.entries(roh)) { if (k === 'agt') continue; const x = konfigWert(k, w); if (x !== undefined) felder[k] = x; }
+    if (roh && typeof roh === 'object') for (const [k, w] of Object.entries(roh)) { if (k === 'agt' || k === 'statusWache') continue; const x = konfigWert(k, w); if (x !== undefined) felder[k] = x; }
     // Atemschutzgeräteträger gelten für alle vom Adapter verwalteten iPads
     if (roh && typeof roh === 'object' && d.agt !== undefined) { const x = konfigWert('agt', d.agt); if (x !== undefined) felder.agt = x; }
+    // Fahrzeugstatus: Wache gilt für alle vom Adapter verwalteten iPads (vorhanden = eingeschaltet)
+    if (roh && typeof roh === 'object' && d.status !== undefined) { const x = konfigWert('statusWache', d.status); if (x !== undefined) felder.statusWache = x; }
+    if (!felder.statusWache) delete felder.fahrzeug;
     let start = { ...appStart }, startNeu = false;
     for (const [k, w] of Object.entries(felder)) {
         if (KONFIG_FELDER[k].start) { if (start[k] !== w) { start[k] = w; startNeu = true; } continue; }
@@ -4644,6 +4834,7 @@ async function konfigAnwenden(d, kennung) {
     }
     if (startNeu) { appStart = start; await DB.setzeEinst('appStart', start); }
     if (!felder.agt && (await DB.einst('agtGruppen'))) await DB.setzeEinst('agtGruppen', null); // wieder die Liste dieses iPads
+    for (const k of ['statusWache', 'fahrzeug']) if (felder[k] === undefined && (await DB.einst(k))) await DB.setzeEinst(k, null);
     // Rolle aus dem Adapter: gilt ohne Führungs-Passwort (der Adapter ist die vertrauenswürdige Stelle)
     const nachweis = await DB.einst('fuehrungNachweis');
     if (felder.rolle === 'fuehrung' && nachweis !== 'adapter' && !liveFuehrungFrei(nachweis)) await DB.setzeEinst('fuehrungNachweis', 'adapter');
@@ -4656,6 +4847,7 @@ async function konfigAnwenden(d, kennung) {
         if (Object.keys(felder).length) liveLog('info', `Einstellungen aus dem Adapter übernommen: ${Object.keys(felder).map((k) => KONFIG_NAMEN[k] || k).join(', ')}`);
         else if (alt && alt.felder && Object.keys(alt.felder).length) liveLog('info', 'Einstellungen werden nicht mehr vom Adapter verwaltet');
         if (typeof zeigeRolle === 'function') zeigeRolle();
+        statusStarten().catch(() => {});
         // offene Einrichtung: neu verwaltete Felder gleich sperren (Werte stehen beim nächsten Öffnen da)
         if ($('#e-adapter')) konfigSperren(neu);
     }
@@ -4908,7 +5100,7 @@ for (const art of ['copy', 'cut', 'dragstart']) {
 
 async function start() {
     // Ansicht sofort richtig (Liste oder Einsatz), bevor die Daten geladen sind – kein Aufblitzen der Liste
-    document.body.classList.toggle('detail', /^#\/?(e|einrichtung|neu)\b/.test(location.hash));
+    document.body.classList.toggle('detail', /^#\/?(e|einrichtung|neu|status)\b/.test(location.hash));
     if ('serviceWorker' in navigator) {
         try {
             const reg = await navigator.serviceWorker.register('sw.js');
@@ -4959,6 +5151,7 @@ async function start() {
     appStart = (await DB.einst('appStart')) || {};
     await nachholen();
     await liveStarte().catch((err) => console.warn('Live-Abgleich:', err));
+    await statusStarten().catch((err) => console.warn('Fahrzeugstatus:', err));
     zeigeRolle();
     setzeDesign((await DB.einst('design')) || 'auto');
     await ladeListe();

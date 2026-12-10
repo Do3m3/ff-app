@@ -627,3 +627,19 @@ input.verwaltet, textarea.verwaltet, select.verwaltet { opacity: .7; }
 .chip.agt-gruppe { font-weight: 600; }
 .chip.agt-gruppe small { opacity: .7; font-weight: 400; margin-left: 4px; }
 .agt-namen { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
+
+/* Fahrzeugstatus */
+.st-chip { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 34px; padding: 0 6px; border-radius: 8px; font-weight: 700; font-size: 18px; background: var(--flaeche2); color: var(--text2); }
+.st1 { --st: #0277bd; } .st2 { --st: #2e7d32; } .st3 { --st: #ef6c00; } .st4 { --st: #c62828; }
+.st-chip.st1, .st-chip.st2, .st-chip.st3, .st-chip.st4 { background: var(--st); color: #fff; }
+.st-eigen { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+.st-eigen .st-chip { min-width: 56px; height: 56px; font-size: 30px; border-radius: 12px; }
+.st-knoepfe { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 8px; }
+.st-k { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 4px; min-height: 64px; border-radius: 10px; border: 2px solid var(--st); background: var(--flaeche); color: var(--text); font: inherit; cursor: pointer; }
+.st-k b { font-size: 22px; color: var(--st); }
+.st-k small { font-size: 11px; line-height: 1.2; text-align: center; color: var(--text2); }
+.st-k.aktiv { background: var(--st); }
+.st-k.aktiv b, .st-k.aktiv small { color: #fff; }
+.st-tab td { vertical-align: middle; padding: 8px 6px; }
+.st-tab tr.eigen td { background: var(--flaeche2); }
+.st-tab tr.alt { opacity: .55; }

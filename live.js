@@ -527,6 +527,71 @@ async function liveKonfigLaden(cfg) {
     return d;
 }
 
+// ---------- Fahrzeugstatus (über den Adapter eingeschaltet, standardmäßig aus) ----------
+/**
+ * Je Fahrzeug eine Datei mit dem aktuellen Status (1–4): Dateiname aus dem HMAC des Fahrzeugs (verrät nichts),
+ * Inhalt wie alles andere mit dem Einsatz-Passwort verschlüsselt. Es gewinnt die jüngere Meldung.
+ * Nur intern: geht nicht an die Leitstelle und ersetzt nicht die Statusmeldung über Funk.
+ */
+const STATUS_FAHRZEUGE = ['ELW', 'TM', 'HLF20', 'GWL', 'LF20', 'TLF4000'];
+const STATUS_TEXT = { 1: 'Einsatzbereit über Funk', 2: 'Einsatzbereit auf Wache', 3: 'Einsatz übernommen', 4: 'Am Einsatzort' };
+async function liveStatusKey(fz) {
+    return `v1/s/${liveHex(await crypto.subtle.sign('HMAC', live.schluessel.name, liveText.encode(`status|${fz}`))).slice(0, 32)}.bin`;
+}
+/** Eine Statusmeldung prüfen und auf bekannte Felder kürzen; null = unbrauchbar */
+function liveStatusSauber(o, fz) {
+    if (!o || o.art !== 'status' || o.fz !== fz || !STATUS_FAHRZEUGE.includes(fz)) return null;
+    const s = Number(o.s);
+    const ts = Number(o.ts);
+    if (![1, 2, 3, 4].includes(s) || !Number.isFinite(ts) || ts <= 0 || ts > Date.now() + 24 * 3600 * 1000) return null;
+    return { fz, s, ts, quelle: o.quelle === 'auto' ? 'auto' : 'hand', name: String(o.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 60) };
+}
+/** Eigene Meldung schreiben, wenn eine offen ist ('ok', 'aus' oder wirft) */
+async function liveStatusSenden(cfg) {
+    const eigen = (await DB.einst('statusEigen')) || null;
+    if (!eigen || !eigen.offen || !STATUS_FAHRZEUGE.includes(eigen.fz)) return 'aus';
+    const key = await liveStatusKey(eigen.fz);
+    const obj = { v: 1, art: 'status', fz: eigen.fz, s: eigen.s, ts: eigen.ts, quelle: eigen.quelle, name: String((await DB.einst('geraetename')) || '').slice(0, 60) };
+    await s3Pruefe(await s3Anfrage(cfg, 'PUT', key, { body: await liveVerpacke(obj, key), typ: 'application/octet-stream' }));
+    const jetzt = (await DB.einst('statusEigen')) || null;
+    if (jetzt && jetzt.ts === eigen.ts && jetzt.fz === eigen.fz) await DB.setzeEinst('statusEigen', { ...jetzt, offen: false });
+    liveLog('hoch', `Status ${eigen.s} ${eigen.fz} (${eigen.quelle === 'auto' ? 'automatisch' : 'von Hand'})`);
+    return 'ok';
+}
+/** Status aller Fahrzeuge lesen (eine Liste, dann nur geänderte Dateien). true = etwas hat sich geändert */
+async function liveStatusLesen(cfg) {
+    if (!live.statusKeys) {
+        live.statusKeys = new Map();
+        for (const fz of STATUS_FAHRZEUGE) live.statusKeys.set(await liveStatusKey(fz), fz);
+        live.statusEtag = new Map();
+    }
+    const neu = {};
+    for (const d of await s3Liste(cfg, 'v1/s/')) {
+        const fz = live.statusKeys.get(d.key);
+        if (!fz || live.statusEtag.get(d.key) === d.etag) continue;
+        const r = await s3Pruefe(await s3Anfrage(cfg, 'GET', d.key));
+        let x = null;
+        try { x = liveStatusSauber(await liveEntpacke(new Uint8Array(await r.arrayBuffer()), d.key), fz); } catch (err) { x = null; }
+        live.statusEtag.set(d.key, d.etag);
+        if (x) neu[fz] = x;
+    }
+    // erst jetzt lesen und zusammenführen: eine eigene Meldung von eben bleibt erhalten, wenn sie jünger ist
+    const alle = (await DB.einst('statusAlle')) || {};
+    let anders = false;
+    for (const [fz, x] of Object.entries(neu)) if (!alle[fz] || alle[fz].ts < x.ts) { alle[fz] = x; anders = true; }
+    if (anders) await DB.setzeEinst('statusAlle', alle);
+    return anders;
+}
+/** In der Runde: eigene Meldung schreiben, dann (höchstens alle 8 s) alle lesen */
+async function liveStatusRunde(cfg) {
+    const st = (await DB.einst('statusWache')) || null;
+    if (!st) return;
+    await liveStatusSenden(cfg);
+    if (Date.now() - (live.statusZeit || 0) < 8000) return;
+    live.statusZeit = Date.now();
+    if (await liveStatusLesen(cfg) && typeof statusNeu === 'function') statusNeu();
+}
+
 // ---------- Protokoll der Übertragungen (nur auf diesem iPad, die letzten 60) ----------
 const LIVE_LOG_KEY = 'ffrLiveLog';
 function liveLogLesen() {
@@ -560,7 +625,7 @@ async function liveStarte() {
     if (live.schutz === undefined) live.schutz = (await DB.einst('fuehrungSchutz')) || null;
     if (live.einrichtung === undefined) live.einrichtung = (await DB.einst('einrichtungSchutz')) || null;
     if (live.adapterRolle === undefined) { const k = (await DB.einst('adapterKonfig')) || null; live.adapterRolle = (k && k.felder && k.felder.rolle) || ''; }
-    if (neu) { live.konfigZeit = 0; live.schutzZeit = 0; live.fotoListeAufgeraeumt = false; live.kennungOk = false; live.cache.clear(); live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
+    if (neu) { live.statusKeys = null; live.statusZeit = 0; live.konfigZeit = 0; live.schutzZeit = 0; live.fotoListeAufgeraeumt = false; live.kennungOk = false; live.cache.clear(); live.gesehen.clear(); live.hochgeladen.clear(); live.quellen.clear(); live.basis.clear(); live.status = { ok: null, zeit: 0, text: '' }; }
     clearTimeout(live.timer);
     live.timer = null;
     if (bereit) liveTakt(300);
@@ -609,6 +674,7 @@ async function liveRunde() {
                 await DB.setzeEinst('quittungVersion', APP_VERSION);
             }
             if (await DB.einst('quittungOffen')) await liveQuittungSenden({ version: typeof APP_VERSION !== 'undefined' ? APP_VERSION : '' }).catch(() => {});
+            await liveStatusRunde(cfg).catch((err) => { if (err.code === 'Netz' || err.code === 'Zeit') throw err; liveLog('fehler', `Fahrzeugstatus: ${liveFehlerText(err)}`); });
             live.fuehrung = await liveIstFuehrung();
             const grenze = Date.now() - LIVE_STUNDEN * 3600 * 1000;
             // offene Einsätze; abgeschlossene nur, wenn das Führungs-iPad sie für alle geschlossen hat
