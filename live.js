@@ -468,7 +468,8 @@ async function liveQuittungSenden({ version = '', kennung = '' } = {}) {
     await liveSchluessel(cfg);
     const key = await liveQuittungKey(kennung);
     const liste = ((await DB.einst('quittungen')) || []).slice(0, QUITTUNG_MAX);
-    const obj = { v: 1, art: 'quittung', kennung, name: String((await DB.einst('geraetename')) || '').slice(0, 60), version: String(version).slice(0, 30), ts: Date.now(), liste };
+    // faehig: 1 = versteht die Update-Nachricht des Adapters (erst dann schickt der Adapter sie)
+    const obj = { v: 1, art: 'quittung', kennung, name: String((await DB.einst('geraetename')) || '').slice(0, 60), version: String(version).slice(0, 30), faehig: 1, ts: Date.now(), liste };
     await s3Pruefe(await s3Anfrage(cfg, 'PUT', key, { body: await liveVerpacke(obj, key), typ: 'application/octet-stream' }));
     await DB.setzeEinst('quittungOffen', false);
     return 'ok';
@@ -601,6 +602,11 @@ async function liveRunde() {
                     if (err.code === 'Netz' || err.code === 'Zeit') throw err;
                     liveLog('fehler', err.code === 'Signatur' ? 'Einstellungen im Speicher sind nicht vom Adapter signiert – nicht übernommen' : `Einstellungen aus dem Adapter nicht lesbar (${err.code || err.message})`);
                 });
+            }
+            if (typeof APP_VERSION !== 'undefined' && (await DB.einst('quittung')) && (await DB.einst('quittungVersion')) !== APP_VERSION) {
+                // neue App-Version einmal an den Adapter melden (Anzeige im Reiter iPads, Voraussetzung für Updates aus dem Adapter)
+                await DB.setzeEinst('quittungOffen', true);
+                await DB.setzeEinst('quittungVersion', APP_VERSION);
             }
             if (await DB.einst('quittungOffen')) await liveQuittungSenden({ version: typeof APP_VERSION !== 'undefined' ? APP_VERSION : '' }).catch(() => {});
             live.fuehrung = await liveIstFuehrung();

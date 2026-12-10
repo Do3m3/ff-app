@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.30.5';
+const APP_VERSION = '1.31.0';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -4128,6 +4128,7 @@ function empfangText(x) {
         angezeigt: 'Mitteilung gezeigt, noch nicht gespeichert',
         unlesbar: 'nicht lesbar',
     }[x.stufe];
+    if (x.stufe === 'update') return x.fehler ? rot(x.fehler) : `App-Update aus dem Adapter: ${esc(x.text || 'gestartet')}`;
     const ok = x.stufe === 'nachgeholt' ? 'beim Öffnen nachgeholt' : x.erhoeht ? 'Erhöhung übernommen' : x.neu ? 'neu angelegt' : 'vorhandener Einsatz aktualisiert';
     if (x.stufe === 'unlesbar') return rot(x.fehler || stufe);
     if (x.fehler) return rot(`${stufe ? `${stufe}: ` : ''}${x.fehler}`);

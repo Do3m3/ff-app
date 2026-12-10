@@ -1,7 +1,9 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-10-07';
+const VERSION = 'ffr-2026-12-10-08';
+const APP_STAND = '1.31.0'; // App-Version (für die Meldung an den Adapter)
+const FAEHIG = 1; // 1 = versteht die Update-Nachricht des Adapters
 const APP = [
     './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './live.js', './zeichen.js', './manifest.webmanifest',
     './icon-192.png', './icon-512.png', './apple-touch-icon.png',
@@ -116,6 +118,8 @@ async function verarbeitePush(puffer) {
         await frist(eingangRohLoeschen(nr), 2500).catch(() => {});
         return;
     }
+    // Update-Auftrag des Adapters: kein Einsatz. Neue Version holen, danach die Mitteilung wieder entfernen.
+    if (n.typ === 'update') { await appUpdate(setze); return; }
     const id = String(n.id || '');
     await setze({ id, sw: n.sw || '', test: n.t === 1, stufe: 'entpackt' });
 
@@ -162,11 +166,42 @@ async function verarbeitePush(puffer) {
     } catch (e) { /* kein Netz o. Ä. – Abruf später über die Übersicht */ }
 }
 
+/**
+ * Update-Auftrag aus dem Adapter (App geschlossen oder im Hintergrund): neue Version laden und bereitlegen.
+ * Ist die App gerade offen, bleibt die neue Version wartend (die App zeigt dann „Neue Version verfügbar“),
+ * damit nichts unter den Fingern wechselt. Die Mitteilung „kein Einsatz“ verschwindet danach wieder.
+ */
+async function appUpdate(setze) {
+    const TAG = 'ffr-update';
+    try { await self.registration.showNotification('FF Reken', { body: 'App wird aktualisiert – kein Einsatz.', tag: TAG }); } catch (e) { /* egal */ }
+    await setze({ stufe: 'update', sw: 'App-Update' });
+    let text = 'keine neuere Version', aktivieren = null;
+    try {
+        await frist(self.registration.update(), 15000, 'Update dauerte zu lange');
+        const neu = self.registration.installing || self.registration.waiting;
+        if (neu) {
+            if (neu.state === 'installing') {
+                await frist(new Promise((fertig) => { neu.addEventListener('statechange', () => { if (neu.state !== 'installing') fertig(); }); }), 20000, 'Laden dauerte zu lange');
+            }
+            if (neu.state === 'installed') {
+                const fenster = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+                if (!fenster.length) { aktivieren = neu; text = 'neue Version geladen und aktiv'; } else text = 'neue Version geladen – wird beim nächsten Öffnen aktiv';
+            } else if (neu.state === 'redundant') text = 'neue Version fehlerhaft – nicht übernommen';
+        }
+        await setze({ stufe: 'update', fehler: '', text });
+    } catch (e) {
+        await setze({ stufe: 'update', fehler: `Update: ${e && e.message}` });
+    }
+    try { for (const x of await self.registration.getNotifications({ tag: TAG })) x.close(); } catch (e) { /* egal */ }
+    // ganz zum Schluss: danach übernimmt die neue Version, dieser Service Worker kann sofort beendet werden
+    if (aktivieren) aktivieren.postMessage('update');
+}
+
 /** Empfangsbestätigung an den Adapter (über den Speicher des Live-Abgleichs). Fehler stören nie; die App holt sie nach. */
 async function quittungSenden(q) {
     try {
         if (typeof liveQuittung !== 'function') return;
-        await frist(liveQuittung(q, { version: VERSION }), 10000, 'Empfangsbestätigung dauerte zu lange');
+        await frist(liveQuittung(q, { version: APP_STAND }), 10000, 'Empfangsbestätigung dauerte zu lange');
     } catch (e) { /* kein Netz o. Ä. – die App sendet sie beim nächsten Öffnen */ }
 }
 
