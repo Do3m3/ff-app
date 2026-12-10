@@ -1,8 +1,8 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-10-08';
-const APP_STAND = '1.31.0'; // App-Version (für die Meldung an den Adapter)
+const VERSION = 'ffr-2026-12-10-09';
+const APP_STAND = '1.31.1'; // App-Version (für die Meldung an den Adapter)
 const FAEHIG = 1; // 1 = versteht die Update-Nachricht des Adapters
 const APP = [
     './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './live.js', './zeichen.js', './manifest.webmanifest',
@@ -169,7 +169,7 @@ async function verarbeitePush(puffer) {
 /**
  * Update-Auftrag aus dem Adapter (App geschlossen oder im Hintergrund): neue Version laden und bereitlegen.
  * Ist die App gerade offen, bleibt die neue Version wartend (die App zeigt dann „Neue Version verfügbar“),
- * damit nichts unter den Fingern wechselt. Die Mitteilung „kein Einsatz“ verschwindet danach wieder.
+ * damit nichts unter den Fingern wechselt. Die Mitteilung „kein Einsatz“ bleibt stehen (Apple-Vorgabe).
  */
 async function appUpdate(setze) {
     const TAG = 'ffr-update';
@@ -192,7 +192,8 @@ async function appUpdate(setze) {
     } catch (e) {
         await setze({ stufe: 'update', fehler: `Update: ${e && e.message}` });
     }
-    try { for (const x of await self.registration.getNotifications({ tag: TAG })) x.close(); } catch (e) { /* egal */ }
+    // Mitteilung bleibt stehen (Apple verlangt eine sichtbare Mitteilung je Push); nur der Text zeigt das Ergebnis
+    try { await self.registration.showNotification('FF Reken', { body: aktivieren ? 'App wurde aktualisiert – kein Einsatz.' : text.startsWith('neue Version geladen') ? 'Neue App-Version geladen, aktiv beim nächsten Öffnen – kein Einsatz.' : 'App ist aktuell – kein Einsatz.', tag: TAG }); } catch (e) { /* egal */ }
     // ganz zum Schluss: danach übernimmt die neue Version, dieser Service Worker kann sofort beendet werden
     if (aktivieren) aktivieren.postMessage('update');
 }
