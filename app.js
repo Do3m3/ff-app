@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.30.4';
+const APP_VERSION = '1.30.5';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -3633,9 +3633,11 @@ async function fotosTab(e, el) {
             const frage = !live.an ? 'Foto löschen?' : fuerAlle ? 'Foto löschen? Es wird auf allen iPads gelöscht.'
                 : `Foto von ${f.von} auf diesem iPad ausblenden? Für alle löschen kann es das iPad, das es aufgenommen hat, oder das Führungs-iPad.`;
             if (!confirm(frage)) return;
-            await DB.loescheFoto(f.id);
+            // erst vermerken, dann löschen: ein gleichzeitig laufender Abgleich darf es nicht wieder herunterladen
             if (fuerAlle) await aendere((d) => { d.fotoWeg = [...(d.fotoWeg || []).filter((x) => x.id !== f.id), { id: f.id, zeit: Date.now() }].slice(-500); return d; }, true);
             else if (f.von) { const aus = (await DB.einst('fotoAusgeblendet')) || {}; aus[`${aktuell.id}|${f.id}`] = Date.now(); await DB.setzeEinst('fotoAusgeblendet', Object.fromEntries(Object.entries(aus).sort((x, y) => y[1] - x[1]).slice(0, 500))); }
+            await DB.loescheFoto(f.id);
+            liveLog('info', fuerAlle ? `Foto für alle gelöscht${f.von ? ` (von ${f.von})` : ''}` : live.an ? `Foto von ${f.von} nur auf diesem iPad ausgeblendet` : 'Foto gelöscht', aktuell.id);
             await zeige();
         }
     });
