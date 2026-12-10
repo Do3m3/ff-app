@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.32.0';
+const APP_VERSION = '1.32.1';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -4589,7 +4589,8 @@ async function zeigeEinrichtung() {
 /**
  * Status 1–4 je Fahrzeug, nur intern (nicht an die Leitstelle, ersetzt nicht die Statusmeldung über Funk).
  * Automatik über den Standort des iPads, nur solange die App geöffnet ist:
- *   3 = nach einem Alarm (höchstens 30 min alt) die Wache verlassen, 4 = näher als 100 m an der Einsatzstelle,
+ *   3 = nach einem Alarm (höchstens 30 min alt) die Wache verlassen – oder die App erst unterwegs geöffnet, seit dem Alarm
+ *       noch kein Status gesetzt und das iPad näher an der Einsatzstelle als an der Wache, 4 = näher als 100 m an der Einsatzstelle,
  *   1 = weiter als 300 m von der Einsatzstelle weg, 2 = zurück im Umkreis der Wache.
  * Jeder Wechsel braucht 20 Sekunden lang dieselbe Lage. Von Hand lässt sich jeder Status jederzeit setzen.
  */
@@ -4610,11 +4611,11 @@ function abstandM(a, b) {
 
 /** Neuer Status aus der Lage (0 = keiner). Reine Funktion, damit sie sich prüfen lässt. */
 function statusKandidat(x) {
-    const { s, sTs, dW, r, dE, alarmT, drin, jetzt } = x;
+    const { s, sTs, dW, r, dE, alarmT, drin, unterwegs, jetzt } = x;
     if (s === 3 && dE <= ST_EINSATZ_NAH) return 4;
     if (s === 4 && dE > ST_EINSATZ_WEG) return dW <= r ? 2 : 1;
     if (dW <= r && (s === 0 || s === 1 || (s === 4 && dE > ST_EINSATZ_NAH) || (s === 3 && jetzt - sTs > 2 * 60000))) return 2;
-    if (s !== 3 && s !== 4 && drin && dW > r && alarmT && jetzt - alarmT <= ST_ALARM_FENSTER) return 3;
+    if (s !== 3 && s !== 4 && (drin || unterwegs) && dW > r && alarmT && jetzt - alarmT <= ST_ALARM_FENSTER) return 3;
     return 0;
 }
 
@@ -4679,7 +4680,9 @@ async function statusPruefen() {
     const dW = abstandM(ST.pos, ST.wache);
     const dE = alarm && alarm.ort ? abstandM(ST.pos, alarm.ort) : Infinity;
     if (alarm && dW <= ST.wache.r && !(x && (x.s === 3 || x.s === 4) && x.ts >= alarm.t)) ST.alarmDrin = `${alarm.id}|${alarm.t}`;
-    const k = statusKandidat({ s: x ? x.s : 0, sTs: x ? x.ts : 0, dW, r: ST.wache.r, dE, alarmT: alarm ? alarm.t : 0, drin: !!alarm && ST.alarmDrin === `${alarm.id}|${alarm.t}`, jetzt });
+    // App erst unterwegs geöffnet: seit dem Alarm noch kein Status gesetzt und auf dem Weg Richtung Einsatzstelle
+    const unterwegs = !!alarm && !!alarm.ort && !(x && x.ts >= alarm.t) && dE < dW;
+    const k = statusKandidat({ s: x ? x.s : 0, sTs: x ? x.ts : 0, dW, r: ST.wache.r, dE, alarmT: alarm ? alarm.t : 0, drin: !!alarm && ST.alarmDrin === `${alarm.id}|${alarm.t}`, unterwegs, jetzt });
     if ($('#st-pos')) $('#st-pos').innerHTML = statusPosHtml(dW, dE);
     if (!k) { ST.kand = null; return; }
     if (!ST.kand || ST.kand.s !== k) { ST.kand = { s: k, seit: jetzt }; return; }
