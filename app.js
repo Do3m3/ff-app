@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.32.1';
+const APP_VERSION = '1.32.2';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -175,9 +175,13 @@ async function route() {
     } else {
         aktuell = null;
         document.body.classList.remove('detail');
-        const stKnopf = ST.an ? '<p><a class="knopf zweit" href="#/status">Fahrzeugstatus</a></p>' : '';
-        $('#haupt').innerHTML = einsaetze.length
-            ? `<div class="leerseite"><div><h2>Einsatz auswählen</h2><p>Links einen Einsatz antippen.</p>${stKnopf}</div></div>`
+        if (ST.an) {
+            // Fahrzeugstatus eingeschaltet: Startseite zeigt das eigene Fahrzeug und alle anderen
+            $('#haupt').innerHTML = `<div class="kopf"><div class="zeile"><div class="titel"><h1>Fahrzeugstatus</h1></div></div></div>
+                <div class="inhalt"><p class="klein-text">${einsaetze.length ? 'Für einen Einsatz links den Einsatz antippen.' : 'Noch keine Einsätze vorhanden.'}</p><div id="inhalt"></div></div>`;
+            await statusSeite($('#inhalt'));
+        } else $('#haupt').innerHTML = einsaetze.length
+            ? '<div class="leerseite"><div><h2>Einsatz auswählen</h2><p>Links einen Einsatz antippen.</p></div></div>'
             : `<div class="leerseite"><div><h2>Willkommen</h2><p>Noch keine Einsätze vorhanden.</p>
                <p><a class="knopf" href="#/einrichtung">Einrichtung öffnen</a></p></div></div>`;
     }
@@ -4637,6 +4641,7 @@ function statusAlarm(jetzt) {
 async function statusStarten() {
     const wache = (await DB.einst('statusWache')) || null;
     const fz = (await DB.einst('fahrzeug')) || '';
+    const vorher = `${ST.an}|${ST.fz}`;
     ST.an = !!wache;
     ST.wache = wache;
     ST.fz = wache && STATUS_FAHRZEUGE.includes(fz) ? fz : '';
@@ -4649,6 +4654,8 @@ async function statusStarten() {
         clearInterval(ST.takt);
         ST.watch = null; ST.takt = null; ST.pos = null; ST.kand = null;
     }
+    // ein- oder ausgeschaltet: Seite neu aufbauen (Reiter, Startseite) – nicht mitten in der Einrichtung
+    if (vorher !== `${ST.an}|${ST.fz}` && typeof document !== 'undefined' && !/^#\/?(einrichtung|neu)\b/.test(location.hash) && typeof route === 'function') { route(); return; }
     statusNeu();
 }
 function statusPosition(p) {
@@ -4861,7 +4868,12 @@ function konfigSperren(k) {
     const felder = (k && k.felder) || {};
     const namen = Object.keys(felder).filter((x) => KONFIG_FELDER[x]);
     const box = $('#e-adapter');
-    if (box) box.innerHTML = namen.length ? `<div class="info">Vom Adapter verwaltet (nur dort änderbar): ${namen.map((x) => esc(KONFIG_NAMEN[x] || x)).join(', ')}. Stand ${datum(k.ts)} ${uhr(k.ts)}.</div>` : '';
+    const st = felder.statusWache
+        ? `Fahrzeugstatus: eingeschaltet, ${felder.fahrzeug ? `Fahrzeug ${esc(felder.fahrzeug)}` : 'diesem iPad ist kein Fahrzeug zugeordnet (nur Anzeige)'}.`
+        : 'Fahrzeugstatus: im Adapter nicht eingeschaltet.';
+    if (box) box.innerHTML = namen.length
+        ? `<div class="info">Vom Adapter verwaltet (nur dort änderbar): ${namen.map((x) => esc(KONFIG_NAMEN[x] || x)).join(', ')}. Stand ${datum(k.ts)} ${uhr(k.ts)}.<br>${st}</div>`
+        : `<div class="info">${k && k.ts ? `Einstellungen vom Adapter: Stand ${datum(k.ts)} ${uhr(k.ts)}, keine Felder verwaltet.` : 'Noch keine Einstellungen vom Adapter erhalten.'}<br>${st}</div>`;
     for (const x of namen) {
         $$(KONFIG_FELDER[x].el).forEach((el) => {
             el.disabled = true;

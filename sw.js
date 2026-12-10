@@ -1,8 +1,8 @@
 /* Service Worker: Offline-Betrieb und Empfang der Einsatzdaten per Push. */
 'use strict';
 
-const VERSION = 'ffr-2026-12-10-11';
-const APP_STAND = '1.32.1'; // App-Version (für die Meldung an den Adapter)
+const VERSION = 'ffr-2026-12-10-12';
+const APP_STAND = '1.32.2'; // App-Version (für die Meldung an den Adapter)
 const FAEHIG = 1; // 1 = versteht die Update-Nachricht des Adapters
 const APP = [
     './', './index.html', './app.css', './app.js', './db.js', './blatt.js', './werkzeuge.js', './live.js', './zeichen.js', './manifest.webmanifest',
