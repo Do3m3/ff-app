@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.33.0';
+const APP_VERSION = '1.33.1';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -291,7 +291,6 @@ function uebersicht(e, el) {
         ${e.test ? '<div class="info" style="margin:0 0 12px">Test-Einsatz – kein echter Alarm.</div>' : ''}
         <div id="dwd-box"></div>
         <div class="raster">
-            ${ST.an && ST.fz ? '<div class="voll" id="status-box"></div>' : ''}
             <section class="karte-box voll">
                 <h3>Ausrückefolge (AAO)</h3>
                 ${aao.length ? `<div class="aao">${aao.map((x) => `<span>${esc(x)}</span>`).join('')}</div>` : ''}
@@ -329,7 +328,6 @@ function uebersicht(e, el) {
     const bm = $('[data-bma-app]', el);
     if (bm) bm.onclick = () => oeffneBma(a.bma);
     zeigeDwd(e);
-    statusNeu();
     const gg = $('[data-gg-app]', el);
     if (gg) gg.onclick = () => oeffneGefahrgut(e);
 }
@@ -2311,12 +2309,26 @@ async function asTab(e, el) {
     const chipsWahl = (feld, liste, wert, id, klein, frei) => [...liste, ...(wert && !liste.includes(wert) && frei ? [wert] : [])].map((v) => `<button type="button" class="chip${klein ? ' klein' : ''}${wert === v ? ' an' : ''}" data-setze="${feld}" data-wert="${esc(v)}" data-id="${esc(id)}">${esc(v)}</button>`).join('')
         + (frei ? `<button type="button" class="chip${klein ? ' klein' : ''}" data-frei="${feld}" data-id="${esc(id)}">${esc(frei)}</button>` : '');
 
+    /** Von Hand erfasste Namen in diesem Einsatz (nicht aus der Liste der Atemschutzgeräteträger):
+     *  alle in Trupps eingetragenen plus die auf diesem iPad eingegebenen – auch wenn sie gerade keinem Trupp zugeordnet sind */
+    const asNamenAlle = (await DB.einst('asNamen')) || {};
+    const asNamenHier = new Set(Array.isArray(asNamenAlle[e.id]) ? asNamenAlle[e.id] : []);
+    const merkeName = async (n) => {
+        if (!n || agt.includes(n) || asNamenHier.has(n)) return;
+        asNamenHier.add(n);
+        const x = (await DB.einst('asNamen')) || {};
+        x[e.id] = [...asNamenHier].slice(-50);
+        const ids = Object.keys(x); if (ids.length > 20) for (const k of ids.slice(0, ids.length - 20)) delete x[k];
+        await DB.setzeEinst('asNamen', x);
+    };
+    const eigeneNamen = () => [...new Set([...asNamenHier, ...as.trupps.flatMap((y) => asWer(y).map((w) => y[w]))].filter((n) => n && !agt.includes(n)))].sort(abc);
     function vorbereitungHtml(t) {
         const belegt = imEinsatz();
         const namen = (feld) => {
             const andere = asWer(t).filter((w) => w !== feld).map((w) => t[w]);
-            return `${agtChips([t[feld]], (n) => `<button type="button" class="chip${t[feld] === n ? ' an' : ''}${andere.includes(n) || (belegt.has(n) && t[feld] !== n) ? ' aus' : ''}" data-setze="${feld}" data-wert="${esc(n)}" data-id="${esc(t.id)}">${esc(n)}</button>`, `${t.id}|${feld}`)}
-                <button type="button" class="chip" data-frei="${feld}" data-id="${esc(t.id)}">${t[feld] && !agt.includes(t[feld]) ? esc(t[feld]) : 'Name …'}</button>`;
+            const knopf = (n) => `<button type="button" class="chip${t[feld] === n ? ' an' : ''}${andere.includes(n) || (belegt.has(n) && t[feld] !== n) ? ' aus' : ''}" data-setze="${feld}" data-wert="${esc(n)}" data-id="${esc(t.id)}">${esc(n)}</button>`;
+            return `${agtChips([t[feld]], knopf, `${t.id}|${feld}`)}${eigeneNamen().map(knopf).join('')}
+                <button type="button" class="chip" data-frei="${feld}" data-id="${esc(t.id)}">Name …</button>`;
         };
         const fz = fahrzeuge();
         return `<div class="as-wahl mt">
@@ -2504,8 +2516,9 @@ async function asTab(e, el) {
         if (b.dataset.frei) {
             const t = trupp(as, b.dataset.id), f = b.dataset.frei;
             const frage = { frei: 'Zusatz zum Auftrag (z. B. Raum, Treppenraum B):', tf: 'Name Truppführer:', tm: 'Name Truppmann:', tm2: 'Name Truppmann 2:', fz: 'Fahrzeug:', taetigkeit: 'Auftrag:', ort: 'Wo (z. B. 4. OG, Dachboden):' }[f] || 'Eigener Eintrag:';
-            const n = prompt(frage, ['frei', 'tf', 'tm', 'tm2'].includes(f) ? (t[f] || '') : '');
-            if (n !== null) await setzeFeld(t.id, f, n.trim().slice(0, 60));
+            const n = prompt(frage, f === 'frei' ? (t[f] || '') : '');
+            if (n !== null && ['tf', 'tm', 'tm2'].includes(f) && n.trim()) await merkeName(n.trim().slice(0, 60));
+            if (n !== null && (n.trim() || f === 'frei') && (f === 'frei' || n.trim().slice(0, 60) !== t[f])) await setzeFeld(t.id, f, n.trim().slice(0, 60));
             return;
         }
         if (b.dataset.anfang) {
@@ -4595,18 +4608,22 @@ async function zeigeEinrichtung() {
  * dieses iPad ist) kommt mit den Einstellungen vom Adapter. Ohne frisches Lebenszeichen der Quelle
  * (älter als 3 Minuten oder CommandX getrennt) steht ein Hinweis „Status nicht aktuell“.
  */
-const ST = { an: false, fz: '', liste: [] };
+const ST = { an: false, fz: '', liste: [], gruppen: {} };
+const STATUS_GRUPPEN = ['Groß Reken', 'Klein Reken', 'Maria Veen'];
 const ST_LEBEN_MAX = 3 * 60000;
 
 async function statusStarten() {
     const liste = (await DB.einst('statusFz')) || [];
     const fz = (await DB.einst('fahrzeug')) || '';
-    const vorher = `${ST.an}|${ST.fz}|${ST.liste.join(',')}`;
-    ST.liste = Array.isArray(liste) ? liste.filter((x) => statusFzName(x)) : [];
+    const sig = () => `${ST.an}|${ST.fz}|${JSON.stringify(ST.gruppen)}`;
+    const vorher = sig();
+    const l = Array.isArray(liste) ? liste.filter((x) => x && statusFzName(x.name)) : [];
+    ST.liste = l.map((x) => x.name);
+    ST.gruppen = Object.fromEntries(l.map((x) => [x.name, STATUS_GRUPPEN.includes(x.gruppe) ? x.gruppe : STATUS_GRUPPEN[0]]));
     ST.an = ST.liste.length > 0;
     ST.fz = ST.an && ST.liste.includes(fz) ? fz : '';
     // ein- oder ausgeschaltet: Seite neu aufbauen (Reiter, Startseite) – nicht mitten in der Einrichtung
-    if (vorher !== `${ST.an}|${ST.fz}|${ST.liste.join(',')}` && typeof document !== 'undefined' && !/^#\/?(einrichtung|neu)\b/.test(location.hash) && typeof route === 'function') { route(); return; }
+    if (vorher !== sig() && typeof document !== 'undefined' && !/^#\/?(einrichtung|neu)\b/.test(location.hash) && typeof route === 'function') { route(); return; }
     statusNeu();
 }
 
@@ -4638,12 +4655,14 @@ async function statusBoxHtml() {
 async function statusTabelleHtml() {
     const alle = (await DB.einst('statusAlle')) || {};
     const warn = await statusWarnung();
-    return `<section class="karte-box"><h3>Fahrzeuge</h3>${warn ? `<div class="warnung">${esc(warn)}</div>` : ''}<table class="tab st-tab"><tbody>${ST.liste.map((fz) => {
+    const zeile = (fz) => {
         const x = alle[fz] && alle[fz].quelle === 'fms' ? alle[fz] : null;
         return `<tr class="${fz === ST.fz ? 'eigen' : ''}"><td><b>${esc(fz)}</b></td><td>${statusChip(x && x.s)}</td><td>${x ? esc(STATUS_TEXT[x.s]) : '<span class="klein-text">kein Status</span>'}</td>
             <td class="klein-text">${x ? `seit ${statusSeit(x)}` : ''}</td></tr>`;
-    }).join('')}</tbody></table>
-    <div class="klein-text mt">FMS-Status aus der Leitstelle (CommandX).${live.an ? '' : ' Ohne Live-Abgleich wird der Status nicht aktualisiert.'}</div></section>`;
+    };
+    const abschnitte = STATUS_GRUPPEN.map((g) => [g, ST.liste.filter((fz) => (ST.gruppen[fz] || STATUS_GRUPPEN[0]) === g)]).filter(([, l]) => l.length);
+    return `${warn ? `<div class="warnung">${esc(warn)}</div>` : ''}${abschnitte.map(([g, l]) => `<section class="karte-box st-gruppe"><h3>${esc(g)}</h3><table class="tab st-tab"><tbody>${l.map(zeile).join('')}</tbody></table></section>`).join('')}
+    <div class="klein-text mt">FMS-Status aus der Leitstelle (CommandX).${live.an ? '' : ' Ohne Live-Abgleich wird der Status nicht aktualisiert.'}</div>`;
 }
 async function statusSeite(el) {
     if (!ST.an) { el.innerHTML = '<div class="info">Der Fahrzeugstatus ist im Adapter nicht eingeschaltet.</div>'; return; }
@@ -4709,7 +4728,15 @@ function konfigWert(feld, w) {
     }
     if (f.art === 'fzname') return statusFzName(w) || undefined;
     if (f.art === 'fzliste') {
-        const l = w && Array.isArray(w.fahrzeuge) ? [...new Set(w.fahrzeuge.map(statusFzName).filter(Boolean))].slice(0, 30) : [];
+        // [{ name, gruppe }] – Gruppe: Groß Reken, Klein Reken, Maria Veen (sonst Groß Reken)
+        const l = [];
+        for (const x of (w && Array.isArray(w.fahrzeuge) ? w.fahrzeuge : [])) {
+            const name = statusFzName(x && typeof x === 'object' ? x.name : x);
+            if (!name || l.some((y) => y.name === name)) continue;
+            const gruppe = x && typeof x === 'object' && STATUS_GRUPPEN.includes(x.gruppe) ? x.gruppe : STATUS_GRUPPEN[0];
+            l.push({ name, gruppe });
+            if (l.length >= 60) break;
+        }
         return l.length ? l : undefined;
     }
     if (f.art === 'janein') return typeof w === 'boolean' ? w : undefined;
@@ -4730,7 +4757,7 @@ async function konfigAnwenden(d, kennung) {
     if (roh && typeof roh === 'object' && d.agt !== undefined) { const x = konfigWert('agt', d.agt); if (x !== undefined) felder.agt = x; }
     // Fahrzeugstatus: Wache gilt für alle vom Adapter verwalteten iPads (vorhanden = eingeschaltet)
     if (roh && typeof roh === 'object' && d.status !== undefined) { const x = konfigWert('statusFz', d.status); if (x !== undefined) felder.statusFz = x; }
-    if (!felder.statusFz || !felder.statusFz.includes(felder.fahrzeug)) delete felder.fahrzeug;
+    if (!felder.statusFz || !felder.statusFz.some((x) => x.name === felder.fahrzeug)) delete felder.fahrzeug;
     let start = { ...appStart }, startNeu = false;
     for (const [k, w] of Object.entries(felder)) {
         if (KONFIG_FELDER[k].start) { if (start[k] !== w) { start[k] = w; startNeu = true; } continue; }

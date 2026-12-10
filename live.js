@@ -590,8 +590,9 @@ async function liveStatusLesen(cfg, liste) {
 }
 /** In der Runde: höchstens alle 8 s alles lesen */
 async function liveStatusRunde(cfg) {
-    const liste = (await DB.einst('statusFz')) || null;
-    if (!Array.isArray(liste) || !liste.length) return;
+    const roh = (await DB.einst('statusFz')) || null;
+    const liste = Array.isArray(roh) ? roh.map((x) => (x && typeof x === 'object' ? x.name : x)).filter((x) => statusFzName(x)) : [];
+    if (!liste.length) return;
     if (Date.now() - (live.statusZeit || 0) < 8000) return;
     live.statusZeit = Date.now();
     if (await liveStatusLesen(cfg, liste) && typeof statusNeu === 'function') statusNeu();
