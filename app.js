@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.33.3';
+const APP_VERSION = '1.33.4';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -3796,6 +3796,7 @@ async function mehr(e, el) {
         if (!confirm('Diesen Einsatz mit allen Einträgen endgültig vom iPad löschen?')) return;
         await DB.loescheFotosVon(aktuell.id);
         await DB.loesche(aktuell.id);
+        await asNamenAufraeumen();
         await ladeListe();
         location.hash = '#/';
     };
@@ -5007,6 +5008,17 @@ const TAG_MS = 24 * 60 * 60 * 1000;
  *  - im Archiv: nach der eingestellten Frist löschen (Standard 1 Jahr)
  * Der gerade geöffnete Einsatz wird nie angefasst.
  */
+/** Von Hand erfasste Atemschutz-Namen gelöschter Einsätze entfernen (Datenschutz) */
+async function asNamenAufraeumen() {
+    try {
+        const x = (await DB.einst('asNamen')) || {};
+        const ids = new Set((await DB.alle()).map((e) => String(e.id)));
+        const rest = {};
+        for (const [k, v] of Object.entries(x)) if (ids.has(String(k))) rest[k] = v;
+        if (Object.keys(rest).length !== Object.keys(x).length) await DB.setzeEinst('asNamen', rest);
+    } catch (err) { /* egal */ }
+}
+
 async function aufraeumen() {
     const jetzt = Date.now();
     const tage = archivTage(await DB.einst('aufbewahrungTage'));
@@ -5041,6 +5053,7 @@ async function aufraeumen() {
         if (tage && jetzt - seit > tage * TAG_MS) { await DB.loescheFotosVon(e.id); await DB.loesche(e.id); geaendert = true; }
     }
     if (geaendert) await ladeListe();
+    await asNamenAufraeumen();
     // Empfangsprotokoll und liegengebliebene Rohdaten nach 30 Tagen löschen
     const grenze = jetzt - 30 * TAG_MS;
     try {
