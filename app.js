@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.33.1';
+const APP_VERSION = '1.33.2';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -4609,7 +4609,6 @@ async function zeigeEinrichtung() {
  * (älter als 3 Minuten oder CommandX getrennt) steht ein Hinweis „Status nicht aktuell“.
  */
 const ST = { an: false, fz: '', liste: [], gruppen: {} };
-const STATUS_GRUPPEN = ['Groß Reken', 'Klein Reken', 'Maria Veen'];
 const ST_LEBEN_MAX = 3 * 60000;
 
 async function statusStarten() {
@@ -4617,9 +4616,10 @@ async function statusStarten() {
     const fz = (await DB.einst('fahrzeug')) || '';
     const sig = () => `${ST.an}|${ST.fz}|${JSON.stringify(ST.gruppen)}`;
     const vorher = sig();
-    const l = Array.isArray(liste) ? liste.filter((x) => x && statusFzName(x.name)) : [];
-    ST.liste = l.map((x) => x.name);
-    ST.gruppen = Object.fromEntries(l.map((x) => [x.name, STATUS_GRUPPEN.includes(x.gruppe) ? x.gruppe : STATUS_GRUPPEN[0]]));
+    const l = Array.isArray(liste) ? liste.filter((x) => x && typeof x === 'object' && statusFzId(`${x.gruppe}|${x.name}`)) : [];
+    // ST.liste: Kennungen „Abschnitt|Anzeigename“ in Tabellenreihenfolge
+    ST.liste = l.map((x) => `${x.gruppe}|${x.name}`);
+    ST.gruppen = Object.fromEntries(ST.liste.map((id) => [id, id.split('|')[0]]));
     ST.an = ST.liste.length > 0;
     ST.fz = ST.an && ST.liste.includes(fz) ? fz : '';
     // ein- oder ausgeschaltet: Seite neu aufbauen (Reiter, Startseite) – nicht mitten in der Einrichtung
@@ -4646,8 +4646,9 @@ async function statusBoxHtml() {
     if (!ST.an || !ST.fz) return '';
     const x0 = ((await DB.einst('statusAlle')) || {})[ST.fz] || null;
     const x = x0 && x0.quelle === 'fms' ? x0 : null;
+    const [gruppe, name] = [ST.fz.slice(0, ST.fz.indexOf('|')), ST.fz.slice(ST.fz.indexOf('|') + 1)];
     return `<section class="karte-box status-box">
-        <h3>Status ${esc(ST.fz)}</h3>
+        <h3>Status ${esc(name)} · ${esc(gruppe)}</h3>
         <div class="st-eigen">${statusChip(x && x.s)}<div><div class="wert gross">${x ? esc(STATUS_TEXT[x.s]) : 'Noch kein Status'}</div>
             ${x ? `<div class="klein-text">seit ${statusSeit(x)} · ${statusQuelle(x.quelle)}</div>` : ''}</div></div>
     </section>`;
@@ -4657,7 +4658,7 @@ async function statusTabelleHtml() {
     const warn = await statusWarnung();
     const zeile = (fz) => {
         const x = alle[fz] && alle[fz].quelle === 'fms' ? alle[fz] : null;
-        return `<tr class="${fz === ST.fz ? 'eigen' : ''}"><td><b>${esc(fz)}</b></td><td>${statusChip(x && x.s)}</td><td>${x ? esc(STATUS_TEXT[x.s]) : '<span class="klein-text">kein Status</span>'}</td>
+        return `<tr class="${fz === ST.fz ? 'eigen' : ''}"><td><b>${esc(fz.slice(fz.indexOf('|') + 1))}</b></td><td>${statusChip(x && x.s)}</td><td>${x ? esc(STATUS_TEXT[x.s]) : '<span class="klein-text">kein Status</span>'}</td>
             <td class="klein-text">${x ? `seit ${statusSeit(x)}` : ''}</td></tr>`;
     };
     const abschnitte = STATUS_GRUPPEN.map((g) => [g, ST.liste.filter((fz) => (ST.gruppen[fz] || STATUS_GRUPPEN[0]) === g)]).filter(([, l]) => l.length);
@@ -4726,14 +4727,14 @@ function konfigWert(feld, w) {
             .map((g) => ({ name: name(g.name, 40), namen: [...new Set(g.namen.filter((n) => typeof n === 'string').map((n) => name(n, 60)).filter((n) => n))].sort((a, b) => a.localeCompare(b, 'de', { sensitivity: 'base' })).slice(0, 200) }));
         return gruppen.length ? gruppen : undefined;
     }
-    if (f.art === 'fzname') return statusFzName(w) || undefined;
+    if (f.art === 'fzname') return statusFzId(w) || undefined; // „Abschnitt|Anzeigename“
     if (f.art === 'fzliste') {
         // [{ name, gruppe }] – Gruppe: Groß Reken, Klein Reken, Maria Veen (sonst Groß Reken)
         const l = [];
         for (const x of (w && Array.isArray(w.fahrzeuge) ? w.fahrzeuge : [])) {
             const name = statusFzName(x && typeof x === 'object' ? x.name : x);
-            if (!name || l.some((y) => y.name === name)) continue;
             const gruppe = x && typeof x === 'object' && STATUS_GRUPPEN.includes(x.gruppe) ? x.gruppe : STATUS_GRUPPEN[0];
+            if (!name || l.some((y) => y.name === name && y.gruppe === gruppe)) continue;
             l.push({ name, gruppe });
             if (l.length >= 60) break;
         }
@@ -4757,7 +4758,7 @@ async function konfigAnwenden(d, kennung) {
     if (roh && typeof roh === 'object' && d.agt !== undefined) { const x = konfigWert('agt', d.agt); if (x !== undefined) felder.agt = x; }
     // Fahrzeugstatus: Wache gilt für alle vom Adapter verwalteten iPads (vorhanden = eingeschaltet)
     if (roh && typeof roh === 'object' && d.status !== undefined) { const x = konfigWert('statusFz', d.status); if (x !== undefined) felder.statusFz = x; }
-    if (!felder.statusFz || !felder.statusFz.some((x) => x.name === felder.fahrzeug)) delete felder.fahrzeug;
+    if (!felder.statusFz || !felder.statusFz.some((x) => `${x.gruppe}|${x.name}` === felder.fahrzeug)) delete felder.fahrzeug;
     let start = { ...appStart }, startNeu = false;
     for (const [k, w] of Object.entries(felder)) {
         if (KONFIG_FELDER[k].start) { if (start[k] !== w) { start[k] = w; startNeu = true; } continue; }
@@ -4792,7 +4793,7 @@ function konfigSperren(k) {
     const namen = Object.keys(felder).filter((x) => KONFIG_FELDER[x]);
     const box = $('#e-adapter');
     const st = felder.statusFz
-        ? `Fahrzeugstatus: eingeschaltet (${felder.statusFz.length} Fahrzeuge), ${felder.fahrzeug ? `dieses iPad: ${esc(felder.fahrzeug)}` : 'diesem iPad ist kein Fahrzeug zugeordnet'}.`
+        ? `Fahrzeugstatus: eingeschaltet (${felder.statusFz.length} Fahrzeuge), ${felder.fahrzeug ? `dieses iPad: ${esc(felder.fahrzeug.split('|')[1])} (${esc(felder.fahrzeug.split('|')[0])})` : 'diesem iPad ist kein Fahrzeug zugeordnet'}.`
         : 'Fahrzeugstatus: im Adapter nicht eingeschaltet.';
     if (box) box.innerHTML = namen.length
         ? `<div class="info">Vom Adapter verwaltet (nur dort änderbar): ${namen.map((x) => esc(KONFIG_NAMEN[x] || x)).join(', ')}. Stand ${datum(k.ts)} ${uhr(k.ts)}.<br>${st}</div>`

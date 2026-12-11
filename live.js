@@ -535,6 +535,13 @@ async function liveKonfigLaden(cfg) {
  */
 const STATUS_TEXT = { 0: 'Priorisierter Sprechwunsch', 1: 'Einsatzbereit über Funk', 2: 'Einsatzbereit auf Wache', 3: 'Einsatz übernommen', 4: 'Am Einsatzort', 5: 'Sprechwunsch', 6: 'Nicht einsatzbereit', 7: 'Patient aufgenommen', 8: 'Am Transportziel', 9: 'Fremdanmeldung / Handquittung' };
 const STATUS_LEBEN = '#lebenszeichen';
+const STATUS_GRUPPEN = ['Groß Reken', 'Klein Reken', 'Maria Veen'];
+/** Kennung „Abschnitt|Anzeigename“ prüfen ('' = ungültig), wie im Adapter */
+function statusFzId(t) {
+    const x = String(t || '');
+    const i = x.indexOf('|');
+    return i > 0 && STATUS_GRUPPEN.includes(x.slice(0, i)) && statusFzName(x.slice(i + 1)) === x.slice(i + 1) ? x : '';
+}
 /** Anzeigename eines Fahrzeugs prüfen ('' = ungültig), wie im Adapter */
 function statusFzName(t) {
     const n = String(t === undefined || t === null ? '' : t).replace(/\s+/g, ' ').trim();
@@ -545,7 +552,7 @@ async function liveStatusKey(fz) {
 }
 /** Eine Statusmeldung prüfen und auf bekannte Felder kürzen; null = unbrauchbar */
 function liveStatusSauber(o, fz) {
-    if (!o || o.art !== 'status' || o.fz !== fz || !statusFzName(fz)) return null;
+    if (!o || o.art !== 'status' || o.fz !== fz || !statusFzId(fz)) return null;
     const s = Number(o.s);
     const ts = Number(o.ts);
     if (!Number.isInteger(s) || s < 0 || s > 9 || !Number.isFinite(ts) || ts <= 0 || ts > Date.now() + 24 * 3600 * 1000) return null;
@@ -591,7 +598,7 @@ async function liveStatusLesen(cfg, liste) {
 /** In der Runde: höchstens alle 8 s alles lesen */
 async function liveStatusRunde(cfg) {
     const roh = (await DB.einst('statusFz')) || null;
-    const liste = Array.isArray(roh) ? roh.map((x) => (x && typeof x === 'object' ? x.name : x)).filter((x) => statusFzName(x)) : [];
+    const liste = Array.isArray(roh) ? roh.filter((x) => x && typeof x === 'object').map((x) => `${x.gruppe}|${x.name}`).filter((x) => statusFzId(x)) : [];
     if (!liste.length) return;
     if (Date.now() - (live.statusZeit || 0) < 8000) return;
     live.statusZeit = Date.now();
