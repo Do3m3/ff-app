@@ -1,7 +1,7 @@
 /* FF Reken Einsatz – Web-App fürs iPad. Alle Daten bleiben auf dem Gerät. */
 'use strict';
 
-const APP_VERSION = '1.33.2';
+const APP_VERSION = '1.33.3';
 const REKEN = [51.8297, 7.0497];
 const FARBEN = ['#d32f2f', '#1565c0', '#2e7d32', '#111111', '#f9a825'];
 // Schnellmeldungen: ein Tipp = Eintrag mit Uhrzeit; frage = kurze Rückfrage, die an den Text angehängt wird
@@ -313,7 +313,7 @@ function uebersicht(e, el) {
             ${box('Bereitstellungsraum', punkte(teile(a.br, /^Bereitstellungsraum:\s*/)))}
             ${box('Hinweise / Sperrungen', punkte(teile(a.hw, /^Hinweis:\s*/)))}
             ${ggKachelHtml(a)}
-            ${box('Alarmierte Einheiten', a.einh ? `<div class="wert">${esc(a.einh)}</div>` : '')}
+            ${einheitenHtml(e)}
             <section class="karte-box" id="wetter-box">${wetterHtml(e)}</section>
             ${live.an ? `<div class="voll" id="live-box">${liveAmpelHtml()}</div>` : ''}
         </div>
@@ -344,6 +344,30 @@ function staerkeText(e) {
     const s = staerkeDaten(e);
     if (!s) return (e.alarm || {}).rm || '';
     return `Komme: ${s.ja} | Komme nicht: ${s.nein} | Offen: ${s.offen} (Stand ${uhr(s.ts)} Uhr)`;
+}
+/** Rang einer alarmierten Einheit: größere zuerst (wie im Adapter) */
+function einheitRang(n) {
+    const l = String(n).toLowerCase();
+    if (l.includes('wehralarm')) return 0;
+    if (l.includes('zugalarm')) return 1;
+    if (l.includes('nachalarm')) return 2;
+    if (/gruppe\s*(tag|nacht)/.test(l)) return 3;
+    if (l.includes('elw')) return 4;
+    if (/tm\s*32|\btm\b/.test(l)) return 5;
+    if (l.includes('first responder') || l.includes('notfall')) return 6;
+    if (l.includes('probealarm')) return 7;
+    return 8;
+}
+/** Alarmierte Einheiten: vom Adapter ergänzt (alle Alarme des Ereignisses) oder aus dem Alarm; sortiert, ohne Doppelte */
+function einheitenListe(e) {
+    const roh = (e.staerke && e.staerke.einh) || (e.alarm && e.alarm.einh) || '';
+    const gesehen = new Set();
+    return String(roh).split(',').map((x) => x.trim()).filter((x) => x && x !== 'Keine' && !gesehen.has(x.toLowerCase()) && gesehen.add(x.toLowerCase()))
+        .map((t, i) => [t, i]).sort((a, b) => einheitRang(a[0]) - einheitRang(b[0]) || a[1] - b[1]).map((x) => x[0]);
+}
+function einheitenHtml(e) {
+    const l = einheitenListe(e);
+    return l.length ? `<section class="karte-box" id="einh-box"><h3>Alarmierte Einheiten</h3>${l.map((x) => `<div class="wert einh-zeile">${esc(x)}</div>`).join('')}</section>` : '<div id="einh-box" hidden></div>';
 }
 function staerkeHtml(e) {
     const s = staerkeDaten(e);
@@ -3971,7 +3995,7 @@ async function erstellePdf(e) {
     ueberschrift('Einsatzdaten');
     zeile('Stichwort', a.sw); zeile('Einsatznummer', a.enr); zeile('Adresse', a.adr); zeile('Ortsteil', a.ot);
     zeile('Objekt', [a.tobj, a.obj].filter((x) => x).join(' im ')); zeile('Sonderobjekt', a.so); zeile('AAO', a.aao);
-    zeile('Alarmtext', a.txt); zeile('Alarmierte Einheiten', a.einh); zeile('Ansprechpartner Objekt', a.soap); zeile('BMA', a.bma);
+    zeile('Alarmtext', a.txt); zeile('Alarmierte Einheiten', einheitenListe(e).join(', ')); zeile('Ansprechpartner Objekt', a.soap); zeile('BMA', a.bma);
     zeile('Löschwasser', teile(a.lw, /^Löschwasserversorgung:\s*/).join('\n')); zeile('Ansprechpartner Löschwasser', a.lwap);
     zeile('Anfahrt', teile(a.anf, /^Anfahrtsweg:\s*/).join('\n')); zeile('Bereitstellungsraum', teile(a.br, /^Bereitstellungsraum:\s*/).join('\n'));
     zeile('Hinweise', teile(a.hw, /^Hinweis:\s*/).join('\n')); zeile('Gefahrgut', teile(a.gg, /^Gefahrstoff:\s*/).join('\n'));

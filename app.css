@@ -643,3 +643,4 @@ input.verwaltet, textarea.verwaltet, select.verwaltet { opacity: .7; }
 .st-tab td:nth-child(1) { width: 22%; }
 .st-tab td:nth-child(2) { width: 12%; }
 .st-tab td:nth-child(4) { width: 22%; text-align: right; }
+.einh-zeile + .einh-zeile { margin-top: 4px; }

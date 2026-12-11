@@ -345,7 +345,10 @@ function liveBereinige(x) {
 function liveStaerkeSauber(s) {
     if (!s || typeof s !== 'object') return undefined;
     const n = (v) => Math.max(0, Math.min(9999, Math.round(Number(v) || 0)));
-    return { ja: n(s.ja), nein: n(s.nein), offen: n(s.offen), ts: Number(s.ts) || 0, test: s.test === true };
+    const x = { ja: n(s.ja), nein: n(s.nein), offen: n(s.offen), ts: Number(s.ts) || 0, test: s.test === true };
+    // alarmierte Einheiten aller Alarme des Ereignisses (vom Adapter), nur Text
+    if (typeof s.einh === 'string' && s.einh.trim()) x.einh = s.einh.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 500);
+    return x;
 }
 
 /** Was in die eigene Datei kommt: ohne Patientendaten der Reanimation (Fotos gehen als eigene Dateien) */
@@ -945,6 +948,7 @@ async function liveAnzeigen(id, bereiche) {
     if (tab === 'uebersicht') {
         if (offen.has('alarm')) { const y = $('#haupt').scrollTop; zeigeEinsatz(aktuell, tab); $('#haupt').scrollTop = y; return; }
         if ($('#staerke-box')) $('#staerke-box').outerHTML = staerkeHtml(aktuell);
+        if ($('#einh-box') && typeof einheitenHtml === 'function') $('#einh-box').outerHTML = einheitenHtml(aktuell);
         if (offen.has('wetter') && $('#wetter-box')) $('#wetter-box').innerHTML = wetterHtml(aktuell);
         return;
     }
